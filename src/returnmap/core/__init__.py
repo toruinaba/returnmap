@@ -1,8 +1,9 @@
 """Everything a model definition needs.
 
 The model base class and its declarations (state fields, parameters'
-metadata, hand-derived blocks, Fortran bindings), the dimensions, and the
-result types a hook returns or receives.
+metadata, hand-derived blocks, Fortran bindings), the dimensions, the result
+types a hook returns or receives, and the exception a hook raises when it
+cannot complete a step.
 """
 
 from returnmap.core.state import (
@@ -21,6 +22,7 @@ from returnmap.core.dimension import (
     P_PLANE_STRESS,
 )
 from returnmap.core.result import ReturnMappingResult, StressUpdateResult
+from returnmap.core.errors import StepFailure
 from returnmap.core.material import (
     MaterialModel,
     ParamMeta,
@@ -59,6 +61,8 @@ __all__ = [
     # results
     "ReturnMappingResult",
     "StressUpdateResult",
+    # what a model raises when it cannot complete a step
+    "StepFailure",
     # declarations checked by returnmap.verification
     "HandBlock",
     "hand_block",

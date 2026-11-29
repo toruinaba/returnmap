@@ -5,7 +5,33 @@
 
 ## 未リリース
 
+**移行**
+
+| 対象 | これまで | 未リリース |
+|---|---|---|
+| `YUKinematic` の μ の反復の非収束を `ValueError` で受けていたコード | `except ValueError` | `except StepFailure`(または `RuntimeError`)。`raise_on_nonconverged=False` の integrator では、例外にならず `converged=False` になる |
+
+**追加**
+
+- **モデルが、完了できないステップを例外で知らせる(`returnmap.core.StepFailure`)。** フックが答えを持たない点
+  (フック自身の内側の反復の非収束、式の定義域の外)に達したとき、`StepFailure` を送出する。integrator は、
+  そのステップを非収束として扱う: 既定では例外をそのまま送出し(`RuntimeError` の派生クラスなので、
+  `SubSteppingIntegrator`、`fit_params`、`compare_models`、`check_range` は、これまでの非収束と同じに受ける)、
+  `raise_on_nonconverged=False` では `converged=False` の結果を返す(`run_simulation` は、途中までの履歴と
+  `failed_step` を返す)。自動微分の解法は、
+  反復値を拒まれた試行を失敗した試行として扱い、解き直す(`nr_restart`)。送出できるのは、`Increment` を
+  受け取るフックの中である。「モデルのフック」の 10 節、「非収束の扱い」の 1 節、設計メモ 4.29。
+
 **修正**
+
+- **`YUKinematic` の μ の反復が収束しないとき、非収束として扱う(#129)。** 停留曲面の更新の内側の反復が
+  収束しないと、モデルは残差の評価の中から `ValueError` を送出していた。`ValueError` は呼び出しの誤りとして
+  扱われるので、`compare_models` と `run_simulation` は例外で止まり、`SubSteppingIntegrator` は増分を
+  分割せず、`returnmap check --range` は乱数の載荷履歴の途中でコマンドごと止まることがあった(止まるかどうかは
+  丸め誤差で変わる)。`StepFailure` を送出するようにした。`YUKinematic1D` の粗い載荷(±5 % を 1 区間
+  2 ステップ、±10 % を 1 区間 2〜5 ステップ)は、解き直しで収束する。±2 % を 1 区間 4 ステップは、9 番目の
+  ステップが非収束になり、`SubSteppingIntegrator` がそれを 2 分割して解く。UMAT は、もとから同じ条件で
+  非収束を返す。
 
 - **Yoshida-Uemori の 2 つの UMAT が、`Δλ < 0` の解を収束として返さない。** 手書きの NR の残差には
   `Δλ < 0` の根があり、降伏ひずみの数十倍の増分でそこへ収束することがある。Python の積分器はこの解を
