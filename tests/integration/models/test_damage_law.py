@@ -1,10 +1,12 @@
-"""``LemaitreDamage`` — the damage law a model is coupled to, whatever its plasticity.
+"""``CriticalDamage`` and ``LemaitreDamage`` — the damage law a model is coupled to.
 
 The law is shared so that every damage-coupled model has the same parameters
-and the same cut-off.  It is tested here on its own, and on a plasticity other
-than the one the shipped damage models use: Armstrong-Frederick kinematic
-hardening in the effective stress space, written in this file with the
-mix-in.
+and the same cut-off, whatever its plasticity.  The cut-off is tested on its
+own and under a law other than Lemaitre's; Lemaitre's law on its own, and on
+a plasticity other than the one the shipped damage models use:
+Armstrong-Frederick kinematic hardening in the effective stress space,
+written in this file with the mix-ins (the law, and ``EffectiveStress`` for
+the way the damage acts on the stress).
 """
 
 import autograd
@@ -12,15 +14,85 @@ import autograd.numpy as anp
 import numpy as np
 import pytest
 
-from returnmap.core import Explicit, Implicit, MaterialModel, NTENS, SCALAR, SOLID_3D
-from returnmap.models import AFKinematic3D, J2IsotropicDamage, LemaitreDamage
+from returnmap.core import (
+    Explicit, Implicit, MaterialModel, NTENS, ParamMeta, SCALAR, SOLID_3D,
+)
+from returnmap.models import (
+    AFKinematic3D, CriticalDamage, EffectiveStress, J2IsotropicDamage, LemaitreDamage,
+)
 from returnmap.simulation import FieldHistory, PythonIntegrator, StrainDriver
 from returnmap.utils import smooth_macaulay
 from returnmap.verification import check_model
 
 
 # ---------------------------------------------------------------------------
-# The law on its own
+# The cut-off, under a law other than Lemaitre's
+# ---------------------------------------------------------------------------
+
+class _StrainLaw(CriticalDamage):
+    """``dD = dp / p_f``: the damage grows with the plastic strain alone."""
+
+    damage_param_names = ["p_f", *CriticalDamage.damage_param_names]
+    damage_param_meta = {
+        "p_f": ParamMeta(doc="Plastic strain at D = 1", default=1.0, bounds=(1e-3, 10.0)),
+        **CriticalDamage.damage_param_meta,
+    }
+
+    def __init__(self, p_f, D_c):
+        self.p_f, self.D_c = p_f, D_c
+
+    def damage_update(self, D_n, p_new, p_n):
+        return self.hold(D_n, (p_new - p_n) / self.p_f)
+
+
+STRAIN_LAW = _StrainLaw(p_f=0.5, D_c=0.3)
+
+
+def test_the_critical_damage_is_declared_once_for_every_law():
+    assert CriticalDamage.damage_param_names == ["D_c"]
+    meta = CriticalDamage.damage_param_meta["D_c"]
+    assert meta.doc and meta.bounds == (0.0, 0.99) and meta.default == 0.5
+    for law in (LemaitreDamage, _StrainLaw):
+        assert issubclass(law, CriticalDamage)
+        assert law.damage_param_names[-1] == "D_c"                  # the law's own in front
+        assert law.damage_param_meta["D_c"] is meta
+
+
+def test_hold_is_the_plain_minimum():
+    law = STRAIN_LAW
+    assert float(law.hold(0.1, 0.05)) == 0.1 + 0.05                 # bit for bit below D_c
+    assert float(law.hold(0.1, 0.0)) == 0.1                         # no growth, no change
+    assert float(law.hold(0.29, 0.05)) == law.D_c
+    assert float(law.hold(0.25, 0.05)) == law.D_c                   # the tie
+    assert float(law.hold(law.D_c, 0.0)) == law.D_c
+    assert float(law.hold(law.D_c, 7.0)) == law.D_c
+
+
+def test_hold_has_no_derivative_at_the_critical_damage():
+    """Also at the tie: a step that starts at D_c, evaluated at Δλ = 0."""
+    law = STRAIN_LAW
+    for dD in (0.0, 0.2):
+        assert float(autograd.grad(lambda dD: law.hold(law.D_c, dD))(dD)) == 0.0
+        assert float(autograd.grad(lambda D_n: law.hold(D_n, dD))(law.D_c)) == 0.0
+    assert float(autograd.grad(lambda dD: law.hold(0.1, dD))(0.05)) == 1.0
+    assert float(autograd.grad(lambda D_n: law.hold(D_n, 0.05))(0.1)) == 1.0
+
+
+def test_another_law_is_held_at_the_critical_damage():
+    law, D, history = STRAIN_LAW, 0.0, []
+    p = np.linspace(0.0, 0.3, 31)
+    for p_n, p_new in zip(p[:-1], p[1:]):
+        D = float(law.damage_update(D, p_new, p_n))
+        history.append(D)
+    history = np.array(history)
+    below = history < law.D_c
+    np.testing.assert_allclose(history[below], p[1:][below] / law.p_f, rtol=1e-12)
+    assert np.all(np.diff(history) >= 0.0)
+    assert 5 < below.sum() < 25 and np.all(history[~below] == law.D_c)
+
+
+# ---------------------------------------------------------------------------
+# Lemaitre's law on its own
 # ---------------------------------------------------------------------------
 
 class _Law(LemaitreDamage):
@@ -52,10 +124,20 @@ def test_no_growth_below_the_threshold():
 
 def test_growth_is_the_lemaitre_law():
     Y, p_new, p_n, D_n = 0.3, 0.05, 0.03, 0.1
-    expected = D_n + (Y / LAW.S) ** LAW.s * (
+    growth = (Y / LAW.S) ** LAW.s * (
         float(smooth_macaulay(p_new - LAW.p_D)) - float(smooth_macaulay(p_n - LAW.p_D)))
+    expected = D_n + growth
     assert expected < LAW.D_c
-    assert float(LAW.damage_update(D_n, Y, p_new, p_n)) == expected       # bit for bit
+    assert float(LAW.damage_increment(Y, p_new, p_n)) == growth           # bit for bit
+    assert float(LAW.damage_update(D_n, Y, p_new, p_n)) == expected
+
+
+def test_the_increment_is_not_cut_off():
+    """``damage_update`` is ``hold`` of ``damage_increment``; the increment alone has no bound."""
+    Y, p_new, p_n = 50.0, 0.5, 0.02
+    growth = float(LAW.damage_increment(Y, p_new, p_n))
+    assert growth > 1.0
+    assert float(LAW.damage_update(0.1, Y, p_new, p_n)) == float(LAW.hold(0.1, growth)) == LAW.D_c
 
 
 def test_only_the_strain_past_the_threshold_counts():
@@ -84,11 +166,13 @@ def test_at_the_critical_damage_the_derivative_is_zero():
 # Coupled to another plasticity
 # ---------------------------------------------------------------------------
 
-class _AFDamage3D(LemaitreDamage, MaterialModel):
+class _AFDamage3D(LemaitreDamage, EffectiveStress, MaterialModel):
     """Armstrong-Frederick kinematic hardening with weakly coupled Lemaitre damage.
 
     The plasticity of ``AFKinematic3D``, written in the effective stress
-    ``σ̃ = σ / (1 − D)``; the damage is the mix-in's.
+    ``σ̃ = σ / (1 − D)``.  The damage law, the map between σ and σ̃ and the
+    energy release rate are the mix-ins'; the model writes its plasticity and
+    the two rows of the residual.
     """
 
     dimension = SOLID_3D
@@ -100,21 +184,18 @@ class _AFDamage3D(LemaitreDamage, MaterialModel):
     ep = Explicit(shape=SCALAR, doc="equivalent plastic strain")
     D = Implicit(shape=SCALAR, doc="damage")
 
-    def effective_stress(self, state):
-        return state["stress"] / (1.0 - state["D"])
-
     def elastic_stiffness(self, state):
-        return (1.0 - state["D"]) * self.isotropic_stiffness()
+        return self.damaged_stiffness(state["D"])
 
     def _f(self, stress_eff, alpha):
         return self.vonmises_norm(self.dev(stress_eff) - alpha) - self.sigma_y0
 
     def yield_function(self, state):
-        return self._f(self.effective_stress(state), state["alpha"])
+        return self._f(self.effective_stress(state["stress"], state["D"]), state["alpha"])
 
     def flow(self, state):
-        normal = autograd.grad(self._f)(self.effective_stress(state), state["alpha"])
-        return self.strain_flow(normal)
+        stress_eff = self.effective_stress(state["stress"], state["D"])
+        return self.strain_flow(autograd.grad(self._f)(stress_eff, state["alpha"]))
 
     def update_state(self, new, dlambda, inc):
         alpha_new = (
@@ -125,12 +206,11 @@ class _AFDamage3D(LemaitreDamage, MaterialModel):
     def state_residual(self, new, dlambda, inc):
         state_n = inc.state_n
         D_n, D_1 = state_n["D"], new["D"]
-        C0 = self.isotropic_stiffness()
-        R_stress = ((1.0 - D_n) / (1.0 - D_1)) * new["stress"] - inc.trial["stress"] \
-            + dlambda * (1.0 - D_n) * (C0 @ self.flow(new).strain_like)
-        stress_eff = self.effective_stress(new)
-        Y = ((2.0 / 3.0) * (1.0 + self.nu) * self.vonmises(stress_eff) ** 2
-             + 3.0 * (1.0 - 2.0 * self.nu) * self.hydrostatic(stress_eff) ** 2) / (2.0 * self.E)
+        stress_eff = self.effective_stress(new["stress"], D_1)
+        # The return in the effective space, σ̃ − σ̃_trial + Δλ C0 ñ, times (1 − D_n).
+        R_stress = self.nominal_stress(stress_eff, D_n) - inc.trial["stress"] \
+            + dlambda * (self.damaged_stiffness(D_n) @ self.flow(new).strain_like)
+        Y = self.energy_release_rate(stress_eff)
         D_law = self.damage_update(D_n, Y, new["ep"], state_n["ep"])
         return [self.stress(R_stress), self.D(self.E * (D_1 - D_law))]
 
@@ -167,7 +247,8 @@ def test_another_plasticity_coupled_to_the_law(damage):
     assert (D[-1] == model.D_c) == (damage["D_c"] == 0.25)
     scale = np.max(np.abs(reference.stress))
     np.testing.assert_allclose(
-        damaged.stress / (1.0 - D)[:, None], reference.stress, rtol=0.0, atol=1e-8 * scale)
+        damaged.stress, model.nominal_stress(reference.stress, D[:, None]),
+        rtol=0.0, atol=1e-8 * scale)
     np.testing.assert_allclose(
         damaged.history("alpha"), reference.history("alpha"), rtol=0.0, atol=1e-8 * scale)
     np.testing.assert_allclose(
@@ -175,11 +256,10 @@ def test_another_plasticity_coupled_to_the_law(damage):
 
     # The law, integrated outside the model on the undamaged history.
     p = reference.history("ep")
+    C0 = np.asarray(model.undamaged_stiffness())
     expected, D_n = [], 0.0
     for i, stress_eff in enumerate(reference.stress):
-        Y = ((2.0 / 3.0) * (1.0 + model.nu) * float(model.vonmises(stress_eff)) ** 2
-             + 3.0 * (1.0 - 2.0 * model.nu) * float(model.hydrostatic(stress_eff)) ** 2
-             ) / (2.0 * model.E)
+        Y = float(stress_eff @ np.linalg.solve(C0, stress_eff)) / 2.0
         D_n = float(model.damage_update(D_n, Y, p[i], p[i - 1] if i else 0.0))
         expected.append(D_n)
     np.testing.assert_allclose(D, expected, rtol=1e-7, atol=1e-12)

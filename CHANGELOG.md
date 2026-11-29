@@ -11,6 +11,7 @@
 |---|---|---|
 | `YUKinematic` の μ の反復の非収束を `ValueError` で受けていたコード | `except ValueError` | `except StepFailure`(または `RuntimeError`)。`raise_on_nonconverged=False` の integrator では、例外にならず `converged=False` になる |
 | 損傷モデル(`J2IsotropicDamage*`、`J2IsotropicDamageCrackClosure*`、`J2IsotropicDamageUnilateral*`)の構築 | `S`、`s`、`p_D` | 限界損傷 `D_c` を足す(`p_D` の次。`param_names` の並びは `…, S, s, p_D, D_c[, h]`)。これまでの結果を保つには、`D` が届かない値(`D_c=0.99` など)を渡す |
+| `J2IsotropicDamage*`、`J2IsotropicDamageCrackClosure*` の `effective_stress` | `model.effective_stress(state)` | `model.effective_stress(state["stress"], state["D"])`(`EffectiveStress` のメソッド。応力と損傷を配列で受け取る) |
 
 **追加**
 
@@ -29,6 +30,21 @@
   組み込みの 3 つの損傷モデルは、これを継承する(これまでは、同じ式を 2 か所に持っていた)。別の塑性の
   モデルに損傷を連成させても、パラメータの名前・意味・範囲と、限界損傷の扱いが同じになる。「組み込みモデルと
   次元選択」の 1 節、設計メモ 4.30。
+
+- **損傷の上限を、損傷則から分けた(`returnmap.models.CriticalDamage`)。** 限界損傷 `D_c` の宣言と、打ち切り
+  `hold(D_n, dD) = min(D_n + dD, D_c)` を持つ、損傷則の基底である。`LemaitreDamage` はその派生になり、打ち切る
+  前の増分を返す `damage_increment(Y, p_new, p_n)` を足した(`damage_update` と `damage_param_names` は
+  変わらない)。Lemaitre ではない損傷則も、`CriticalDamage` の派生として書けば、`D_c` の名前・意味・範囲と
+  打ち切りが同じになる。設計メモ 4.31。
+
+- **有効応力と公称応力の対応を、ファミリの外のクラスにした(`returnmap.models.EffectiveStress`)。** スカラーの
+  損傷の、応力への効き方 `σ = (1 − D) σ̃` を、配列の式として持つ mix-in である: `effective_stress`、
+  `nominal_stress`、`damaged_stiffness`、`nominal_tangent`、`undamaged_stiffness` と、エネルギー解放率
+  `energy_release_rate`(`Y = ½ σ̃ : C0⁻¹ : σ̃`)。残差の行を持たないので、公称応力を未知数にするモデルも、
+  有効応力の空間で書いた手書きの解法の前後に損傷を足すモデルも使える(後者が足すのは、試行応力、応力、
+  整合接線の 3 式)。`J2IsotropicDamage*` と `J2IsotropicDamageCrackClosure*` は、これを継承する(結果は、
+  丸め誤差の範囲で変わらない: 応力で 7.7e-16、接線で 2.0e-14)。`J2IsotropicDamageUnilateral*` は、対応が
+  別の形なので使わない。「組み込みモデルと次元選択」の 1 節、設計メモ 4.31。
 
 **修正**
 
