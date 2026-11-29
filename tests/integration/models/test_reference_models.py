@@ -9,9 +9,14 @@ import numpy as np
 import pytest
 
 import returnmap.models as models
+from returnmap.core import MaterialModel
 from returnmap.simulation import FieldHistory, PythonIntegrator, StrainDriver
 
-ALL = [getattr(models, name) for name in models.__all__]
+# Every model: what is not one is a part families share (LemaitreDamage).
+ALL = [
+    cls for cls in (getattr(models, name) for name in models.__all__)
+    if issubclass(cls, MaterialModel)
+]
 # The classes that fix their dimension are the ones constructed without one.
 CONCRETE = [cls for cls in ALL if cls.__name__.endswith(("3D", "PS", "1D"))]
 

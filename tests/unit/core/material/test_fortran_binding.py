@@ -91,6 +91,8 @@ def test_recorded_test_pointers_exist():
     n_checked = n_with_the_model = 0
     for name in models.__all__:
         cls = getattr(models, name)
+        if not hasattr(cls, "_fortran_bindings"):
+            continue        # a part families share (LemaitreDamage), not a model
         family = pathlib.Path(inspect.getsourcefile(cls)).parent
         for method, binding in cls._fortran_bindings.items():
             if not binding.test:

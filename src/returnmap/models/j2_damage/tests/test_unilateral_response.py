@@ -12,7 +12,7 @@ from returnmap.models import (
 from returnmap.simulation import PythonNumericalIntegrator
 from returnmap.verification import check_tangent
 
-P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0, S=0.5, s=1.0, p_D=0.01)
+P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0, S=0.5, s=1.0, p_D=0.01, D_c=0.9)
 DIRS = {6: [1.0, -0.5, -0.5, 0.6, 0.0, 0.3], 3: [1.0, 0.3, 0.4], 1: [1.0]}
 PAIRS = [(J2IsotropicDamageUnilateral3D, J2IsotropicDamage3D),
          (J2IsotropicDamageUnilateralPS, J2IsotropicDamagePS),

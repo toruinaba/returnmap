@@ -13,7 +13,7 @@ from returnmap.simulation import (
 from returnmap.verification import check_tangent
 
 P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0)
-DP = dict(S=0.5, s=1.0, p_D=0.01)
+DP = dict(S=0.5, s=1.0, p_D=0.01, D_c=0.9)
 # Isochoric directions: volumetric loading would drive σ_H, and hence Y, up
 # elastically without bound.
 DIRS = {6: [1.0, -0.5, -0.5, 0.6, 0.0, 0.3], 3: [1.0, 0.3, 0.4], 1: [1.0]}

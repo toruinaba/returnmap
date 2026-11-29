@@ -34,15 +34,16 @@ except ImportError:
 # Models (MPa)
 # ---------------------------------------------------------------------------
 P = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=1_500.0)
-damaged = J2IsotropicDamage1D(**P, S=0.3, s=1.0, p_D=0.02)
+# D_c is put out of reach, so that the figure shows the law up to D_STOP.
+damaged = J2IsotropicDamage1D(**P, S=0.3, s=1.0, p_D=0.02, D_c=0.99)
 reference = J2Isotropic1D(**P)
 
 # ---------------------------------------------------------------------------
 # Strain-controlled loading: tension to ε_peak, unload to σ ≈ 0, reload, ...
 # The unload target is computed from the current damaged modulus so every
 # unload ends near zero stress instead of yielding in compression.  After the
-# last cycle, load monotonically until D reaches D_STOP: the model has no
-# critical damage / element deletion, and its σ row turns singular as D → 1.
+# last cycle, load monotonically until D reaches D_STOP (below the critical
+# damage D_c, where D would stop).
 # ---------------------------------------------------------------------------
 PEAKS = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35]
 DEPS = 5e-4            # loading strain step

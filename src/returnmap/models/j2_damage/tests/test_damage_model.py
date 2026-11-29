@@ -11,7 +11,7 @@ from returnmap.models import (
 )
 
 P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0)
-DP = dict(S=0.5, s=1.5, p_D=0.01)
+DP = dict(S=0.5, s=1.5, p_D=0.01, D_c=0.9)
 
 
 @pytest.fixture

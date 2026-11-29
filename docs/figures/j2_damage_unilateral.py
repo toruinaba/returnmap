@@ -39,7 +39,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Models (MPa) — same parameters, same h; stage 1 vs stage 2
 # ---------------------------------------------------------------------------
-P = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=1_500.0, S=0.6, s=1.0, p_D=0.0, h=0.2)
+P = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=1_500.0, S=0.6, s=1.0, p_D=0.0, D_c=0.9, h=0.2)
 MODELS = {
     "stage 2 (stress split)": J2IsotropicDamageUnilateral1D(**P),
     "stage 1 (Y split only)": J2IsotropicDamageCrackClosure1D(**P),

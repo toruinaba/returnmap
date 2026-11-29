@@ -32,6 +32,31 @@ models/ow_kinematic
 models/yu_kinematic
 ```
 
+### ファミリが共有する部品
+
+塑性の式に依らない法則は、ファミリの外に置いたクラスにまとめてあり、その法則を連成させるモデルが継承する。
+
+| クラス | 内容 | 継承しているモデル |
+|---|---|---|
+| `LemaitreDamage` | Lemaitre の損傷則: 発展則、しきい値 `p_D`、限界損傷 `D_c` と、4 つのパラメータ (`S`、`s`、`p_D`、`D_c`) の宣言 | `J2IsotropicDamage*`、`J2IsotropicDamageCrackClosure*`、`J2IsotropicDamageUnilateral*` |
+
+次は、`J2IsotropicDamage` の残差である。損傷の行は、`damage_update` が返す値との差である。
+
+```{literalinclude} ../../src/returnmap/models/j2_damage/damage.py
+:language: python
+:pyobject: J2IsotropicDamage.state_residual
+:dedent: 4
+```
+
+| 項目 | 規定 |
+|---|---|
+| 継承 | `class Model(LemaitreDamage, MaterialModel)` |
+| パラメータ | `LemaitreDamage.damage_param_names` を `param_names` の末尾に、`LemaitreDamage.damage_param_meta` を `param_meta` に加える。名前、意味、目安の値、範囲は、損傷を連成させるどのモデルでも同じになる |
+| 状態 `D` | モデルが宣言する (`Implicit` か `Explicit` かは、モデルの式による) |
+| `damage_update(D_n, Y, p_new, p_n)` | ステップ終了時の損傷 $\min(D_n + (Y/S)^s\,\Delta p_D,\ D_c)$ を返す |
+| モデルが与える量 | エネルギー解放率 `Y` と、相当塑性ひずみ `p`。どの応力から `Y` を求めるか、どの状態が `p` であるかは、塑性の式による |
+| 限界損傷 | `D` は `D_c` で止まり、計算は続く。[J2 + Lemaitre 損傷](models/j2_damage.md) の「共通の考え方」を参照 |
+
 ## 2. 次元
 
 | クラス名の末尾 | 次元 | 成分数 | 想定する要素 |

@@ -20,7 +20,7 @@ from returnmap.simulation import (
 )
 
 P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0)
-DP = dict(S=0.5, s=1.0, p_D=0.005, h=0.2)
+DP = dict(S=0.5, s=1.0, p_D=0.005, D_c=0.9, h=0.2)
 CASES = [
     (J2IsotropicDamageUnilateral3D, J2Isotropic3D, [1.0, -0.5, -0.4, 0.6, 0.0, 0.3]),
     (J2IsotropicDamageUnilateralPS, J2IsotropicPS, [1.0, 0.3, 0.4]),
