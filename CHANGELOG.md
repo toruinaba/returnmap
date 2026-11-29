@@ -3,15 +3,25 @@
 このファイルは、利用者から見える変更を版ごとにまとめる。設計の経緯と理由は
 [`docs/design/api-redesign.md`](docs/design/api-redesign.md) にある。
 
-## 未リリース
+## 0.6.0(2026-11-29)
+
+モデルが完了できないステップを例外で知らせる `StepFailure` と、損傷の連成の共有部分(損傷則 `CriticalDamage`・
+`LemaitreDamage`、有効応力 `EffectiveStress`)を足した。損傷モデルの損傷は、限界損傷 `D_c` で止まる。
+Yoshida-Uemori の停留の判定と、UMAT の `Δλ < 0` の扱いを直した。組み込みの 27 モデルの、目安の値での ±1 % の
+繰返しの応力は、18 モデルが 0.5.0 とビット単位で同じで、損傷の 9 モデルは丸め誤差の範囲(4.8e-16 以下)、
+`YUKinematicPS` は 2.2e-10 の差である(最大値に対する比)。Yoshida-Uemori は、`β` が停留曲面をまたぐステップを
+含む履歴と、増分の細かい履歴で結果が変わる(「修正」の表)。
 
 **移行**
 
-| 対象 | これまで | 未リリース |
+| 対象 | 0.5.0 | 0.6.0 |
 |---|---|---|
 | `YUKinematic` の μ の反復の非収束を `ValueError` で受けていたコード | `except ValueError` | `except StepFailure`(または `RuntimeError`)。`raise_on_nonconverged=False` の integrator では、例外にならず `converged=False` になる |
 | 損傷モデル(`J2IsotropicDamage*`、`J2IsotropicDamageCrackClosure*`、`J2IsotropicDamageUnilateral*`)の構築 | `S`、`s`、`p_D` | 限界損傷 `D_c` を足す(`p_D` の次。`param_names` の並びは `…, S, s, p_D, D_c[, h]`)。これまでの結果を保つには、`D` が届かない値(`D_c=0.99` など)を渡す |
 | `J2IsotropicDamage*`、`J2IsotropicDamageCrackClosure*` の `effective_stress` | `model.effective_stress(state)` | `model.effective_stress(state["stress"], state["D"])`(`EffectiveStress` のメソッド。応力と損傷を配列で受け取る) |
+| `YUKinematic*` の結果 | 停留の判定が増分の大きさに依る | `β` が停留曲面をまたぐステップを含む履歴で変わる(標準の多軸の履歴で、応力が 3D で 1.8e-7、平面応力で 5.8e-4)。増分を細かくしても、限界曲面の半径 `R` の進みが遅くならない |
+| Yoshida-Uemori の UMAT(`yu_kinematic_3d`、`yu_kinematic_ps`)が `Δλ < 0` の根に収束する増分 | 収束を報告し、`STRESS` と `STATEV` を更新する | 非収束を返す(`PNEWDT` を下げ、`STRESS` と `STATEV` を変えない) |
+| 雛形(`examples/model_family/`)が依存する returnmap | `v0.5.0` | `v0.6.0` |
 
 **追加**
 
@@ -31,11 +41,10 @@
   モデルに損傷を連成させても、パラメータの名前・意味・範囲と、限界損傷の扱いが同じになる。「組み込みモデルと
   次元選択」の 1 節、設計メモ 4.30。
 
-- **損傷の上限を、損傷則から分けた(`returnmap.models.CriticalDamage`)。** 限界損傷 `D_c` の宣言と、打ち切り
-  `hold(D_n, dD) = min(D_n + dD, D_c)` を持つ、損傷則の基底である。`LemaitreDamage` はその派生になり、打ち切る
-  前の増分を返す `damage_increment(Y, p_new, p_n)` を足した(`damage_update` と `damage_param_names` は
-  変わらない)。Lemaitre ではない損傷則も、`CriticalDamage` の派生として書けば、`D_c` の名前・意味・範囲と
-  打ち切りが同じになる。設計メモ 4.31。
+- **損傷則の基底(`returnmap.models.CriticalDamage`)。** 限界損傷 `D_c` の宣言と、打ち切り
+  `hold(D_n, dD) = min(D_n + dD, D_c)` を持つ。`LemaitreDamage` はその派生で、`damage_update` は、打ち切る
+  前の増分 `damage_increment(Y, p_new, p_n)` を `hold` に渡したものである。Lemaitre ではない損傷則も、
+  `CriticalDamage` の派生として書けば、`D_c` の名前・意味・範囲と打ち切りが同じになる。設計メモ 4.31。
 
 - **有効応力と公称応力の対応を、ファミリの外のクラスにした(`returnmap.models.EffectiveStress`)。** スカラーの
   損傷の、応力への効き方 `σ = (1 − D) σ̃` を、配列の式として持つ mix-in である: `effective_stress`、
