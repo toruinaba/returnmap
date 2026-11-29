@@ -79,7 +79,9 @@ $$
 - **未知数**: $[\boldsymbol\sigma, \Delta\lambda, \boldsymbol\theta, \boldsymbol\beta]$。$\boldsymbol\theta$ と $\boldsymbol\beta$ の発展則は残差として書く。
 - **$R$、$\boldsymbol{q}$、$r$、$p$、$\theta_\mathrm{max}$**: 閉じた形で更新する (Explicit)。$R$ は $R_{n+1} = (R_n + k R_\mathrm{sat}\Delta\lambda)/(1 + k\,\Delta\lambda)$ である。
 - **停留曲面**: 後退 Euler の式から $r_{n+1} = \tfrac{1}{2}\left(r_n + \sqrt{r_n^2 + 6hF/(1 + \mu)}\right)$、$\boldsymbol{q}_{n+1} = \boldsymbol{q}_n + \mu\,(\boldsymbol\beta_{n+1} - \boldsymbol{q}_n)/(1 + \mu)$ となる ($F = (\boldsymbol\beta_{n+1} - \boldsymbol{q}_n):\Delta\boldsymbol\beta$)。$\mu$ は、$\boldsymbol\beta_{n+1}$ が更新後の曲面の上にある条件を内側の Newton 反復で解いて求める。
-- **切り替えの平滑化**: 停留の判定と $C_1 \to C_2$ の切り替えは、滑らかにした Heaviside 関数 $\tfrac{1}{2}(1 + \tanh(250\,x))$ で行う ($x$ は応力の単位。遷移の幅は ±0.01 MPa 程度)。停留の判定には、ステップ開始時の曲面に対する $g = \sqrt{\tfrac{3}{2}\,(\boldsymbol\beta_{n+1} - \boldsymbol{q}_n):(\boldsymbol\beta_{n+1} - \boldsymbol{q}_n)} - r_n$ を使う。$C$ の切り替えには、ステップ開始時の $\theta_\mathrm{max}$ を使う。
+- **切り替えの平滑化**: 停留の判定と $C_1 \to C_2$ の切り替えは、滑らかにした Heaviside 関数 $H(x) = \tfrac{1}{2}(1 + \tanh(250\,x))$ で行う。
+  - $C$ の切り替えの引数は $\theta_\mathrm{max} - (B - Y)$ で、ステップ開始時の $\theta_\mathrm{max}$ を使う。引数は応力の単位を持ち、遷移の幅は ±0.01 MPa 程度である。
+  - 停留の判定の引数は $g/\ell$ である。$g = \sqrt{\tfrac{3}{2}\,(\boldsymbol\beta_{n+1} - \boldsymbol{q}_n):(\boldsymbol\beta_{n+1} - \boldsymbol{q}_n)} - r_n$ は、ステップ開始時の曲面から測った $\boldsymbol\beta_{n+1}$ の位置である。$\ell = k\,\lvert\Delta\lambda\rvert\sqrt{\tfrac{3}{2}\,\boldsymbol{d}:\boldsymbol{d}}$ ($\boldsymbol{d} = \tfrac{b}{Y}\,\boldsymbol\xi_{n+1} - \boldsymbol\beta_{n+1}$) は、そのステップで $\boldsymbol\beta$ が進む長さで、発展則から計算する (解では $\boldsymbol\beta_{n+1} - \boldsymbol\beta_n$ の大きさに等しい)。引数は無次元で、遷移の幅は、進む長さの ±1 % 程度である。実装は、$\lvert\Delta\lambda\rvert$ を $\sqrt{\Delta\lambda^2 + 10^{-18}}$、引数を $g/(\ell + 10^{-12}) + 10^{-10}$ とする。
 
 ## 性質
 
@@ -126,14 +128,15 @@ $$
 
 ## 手導出の近似
 
-3D と平面応力の手導出ヤコビアンと手書きの接線は、停留の判定のゲートを定数として微分している。ゲートが 0 か 1 のステップでは厳密で、切り替わるステップ ($R$ が動き始める、または止まるステップ) でだけ自動微分と合わない。応力と状態量は、そのステップでも一致する。
+3D と平面応力の手導出ヤコビアンと手書きの接線は、停留の判定のゲートを定数として微分している。ゲートは $\boldsymbol\sigma$、$\boldsymbol\theta$、$\boldsymbol\beta$、$\Delta\lambda$ の関数なので、落とす微分は、$R$ を通して $\boldsymbol\theta$ の行の全部のブロックに現れる。ゲートが 0 か 1 のステップでは厳密で、切り替わるステップ ($R$ が動き始める、または止まるステップ。$\boldsymbol\beta$ が、進んだ長さの数 % 以内で停留曲面をまたぐステップ) でだけ自動微分と合わない。応力と状態量は、そのステップでも一致する。
 
 この近似はモデルに宣言してある (`approx_when="stagnation_gate_in_transition"`)。共通の検査は、宣言されたステップを数えたうえで、ほかのステップを厳密に照合する。
 
 ## 制約
 
 - **$\mu$ の反復**: 粗い増分で $\mu$ の内側の反復が収束しないことがあり、そのときモデルは `ValueError` を出す (非収束として扱われない)。
-- **平滑化の幅は応力の単位に依る**: ゲートの幅は MPa を前提にした値である。
+- **$C$ の切り替えの幅は応力の単位に依る**: 遷移の幅 (±0.01) は MPa を前提にした値である。停留の判定の幅は、単位に依らない。
+- **$b = 0$**: $\boldsymbol\beta$ が動かないので、$g$ も $\ell$ も 0 で、停留の判定に使う量が無い。ゲートの値は丸め誤差で決まる (3D の単軸応力、軸ひずみ 0 → 0.05 を 50 ステップで、$R$ は最初の 3 つの塑性ステップで 12.444 MPa まで増え、その後は増えない)。$b$ を 0 に近づけたときの値 ($b$ = 1、1e-3、1e-6、1e-9 で 179.146、179.154、179.154、179.154 MPa) とは連続しない。
 - **パラメータどうしの関係**: $B > Y$ (限界曲面が降伏曲面の外側にある)、$C_1 > C_2$、$E > E_a$ を想定している。`param_meta` の範囲はパラメータごとに与えてあり、この関係を除いていない。
 
 ## 検証
@@ -141,10 +144,11 @@ $$
 - 3D と平面応力は、手書きの解・手導出のブロック (平面応力の 16 個)・手書きの接線を自動微分と照合している。
 - UMAT は 2 つとも、標準の載荷履歴 (多軸と、2 % の反転繰返しを含む) の全ステップで Python と一致する (応力・状態・接線とも 1e-15 程度)。
 - 検査には、標準の履歴に加えて 2 % の反転繰返しを使う。標準の履歴は降伏ひずみの 5 倍までで、$C_1 \to C_2$ の切り替えと停留が現れないためである。
+- 停留の判定が増分の大きさに依らないことを、`tests/test_gate.py` が確かめる (第 1 成分のひずみを 0 → 0.02 まで 20 ステップで与えた後、$10^{-8}$ の増分を 5 つ与え、$R$ の増分が、ゲートを 1 とした式の値に等しい。3 つのクラス)。3D の単軸応力で、軸ひずみ 0 → 0.1 を 100、1000、10000、100000 ステップに分けたときの最終の応力は、721.588、722.340、722.415、722.423 MPa である。
 
 ### 範囲の検査
 
-パラメータを 1 つずつ `param_meta` の範囲の端に置いた検査と、乱数の載荷履歴での検査 (`returnmap check --family returnmap.models.yu_kinematic --range`、returnmap 0.5.0) の結果は、次のとおりである。表に無い組は合格する。不合格の組は直しておらず、Issue に記録してある。UMAT はビルドしていない環境での結果である。
+パラメータを 1 つずつ `param_meta` の範囲の端に置いた検査と、乱数の載荷履歴での検査 (`returnmap check --family returnmap.models.yu_kinematic --require-built --range`) の結果は、次のとおりである。表に無い組は合格する。不合格の組は直しておらず、Issue に記録してある。停留の判定を、進む長さに対する比にした後の結果で、UMAT をビルドした環境 (Docker のイメージ `returnmap-fortran`: Linux aarch64、Python 3.12) で取った。乱数の載荷履歴には、手書きの経路が $\mu$ の反復の例外を送出する増分があり、どの増分で送出されるかは丸め誤差で変わる。例外が送出された環境では、コマンドが途中で止まる ([#129](https://github.com/toruinaba/returnmap/issues/129))。
 
 | 組 | クラス | 結果 | Issue |
 |---|---|---|---|
@@ -153,12 +157,13 @@ $$
 | `E=1000` | 3D、平面応力、1D | 不合格。$E > E_a$ を外れ、降伏ひずみが 36 % になる。1D は $\mu$ の反復の例外を送出する | [#160](https://github.com/toruinaba/returnmap/issues/160)、[#129](https://github.com/toruinaba/returnmap/issues/129) |
 | `C_1=100000` | 3D、平面応力 | 不合格。手書きの経路が、最初の塑性ステップで収束しない (NR が $\Delta\lambda < 0$ の根に収束し、Python の積分器と UMAT がそれを非収束とする)。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `nu=0.49`、`Y=1` | 3D | 不合格。手書きの経路が、多軸または 2 % の反転繰返しの途中で収束しない。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
-| `k=0`、`b=0` | 3D、平面応力 | 不合格。$\boldsymbol\beta$ が動かず、停留のゲートが常に中間の値になる。全ステップが「手導出の近似」のステップになり、手書きの接線が何とも比べられない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
+| `C_1=0` | 平面応力 | 不合格 (`UMAT` の行)。$\boldsymbol\theta$ が 0 のまま動かない。`theta_max` は、Python では滑らかにした max の丸めで 4e-12 程度まで増え、UMAT では増えないので、相対の差が 8.7e-3 になる。応力と接線は一致する (3.8e-16、2.0e-15) | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `h=0` | 3D、平面応力、1D | 不合格。$\mu$ の反復の例外を送出する | [#129](https://github.com/toruinaba/returnmap/issues/129) |
 | `Rsat=0` | 3D | 不合格。手書きの経路と自動微分の経路の状態量の差が 1.1e-6 になる (許容値は 1e-6)。原因は調べていない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `Rsat=5000` | 1D | 不合格。標準の単軸の履歴の 20 ステップ目で収束しない。原因は調べていない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
-| `k=0` | 1D | 不合格。接線と中心差分の差が 3.5e-4 になる (許容値は 1e-5)。接線は正しく、差分を取る応力が NR の許容値までしか解かれていないためである (許容値を 1e-13 にすると、差は 1.8e-6 になる) | [#157](https://github.com/toruinaba/returnmap/issues/157) |
+| `k=0` | 1D | 不合格。接線と中心差分の差が 3.4e-4 になる (許容値は 1e-5)。接線は正しく、差分を取る応力が NR の許容値までしか解かれていないためである (許容値を 1e-13 にすると、差は 1.8e-6 になる) | [#157](https://github.com/toruinaba/returnmap/issues/157) |
 | 乱数の載荷履歴 `random large` | 1D | 不合格。接線と中心差分の差が 1.2e-5 になる。原因は上の行と同じである | [#157](https://github.com/toruinaba/returnmap/issues/157) |
+| 乱数の載荷履歴 `random large` | 3D | 不合格 (`UMAT`、`UMAT entry` の行)。24 増分のうち、手書きの経路が解くのは 10 である。解けなかった 14 増分のうち 1 つで、UMAT が収束を報告する。解けた増分では、UMAT は Python と 1.3e-14 で一致する。原因は調べていない | — |
 
 ## 文献
 

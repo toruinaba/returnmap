@@ -1120,6 +1120,7 @@ subroutine yu_kinematic_ps( &
     double precision :: dlambda, r_norm
     double precision :: delta_eps_eq, s_fac
     double precision :: d_beta(3), g_xi(3), stag_norm, g_stag, g_flag
+    double precision :: beta_rate(3), step_norm
     ! delta_rstag / delta_Rbnd, not delta_r / delta_R: Fortran is
     ! case-insensitive, so the Python names for the stagnation radius and the
     ! bound-surface radius would be the same symbol.
@@ -1243,7 +1244,19 @@ subroutine yu_kinematic_ps( &
         ! for why the hard-branch latch was removed.
         call yu_ps_vonmises_norm(g_xi, stag_norm)
         g_stag = stag_norm - rstag_n
-        call yu_ps_smooth_heaviside(g_stag + 1.0d-10, g_flag)
+        ! The gate reads g_stag in step lengths, g_stag / ||d_beta||: it is 1
+        ! once beta ends more than about 1 % of its step outside the surface,
+        ! whatever the size of the increment and the unit of stress (Python:
+        ! _stagnation_gate).  Read in stress units, as it used to be, it stayed
+        ! short of 1 on small increments and as beta saturates, and R grew too
+        ! slowly.  The step of beta is taken from its evolution law (Python:
+        ! _beta_step), so that it follows dlambda on every iterate.
+        do ii = 1, 3
+            beta_rate(ii) = b_kin * (stress_new(ii) - theta_new(ii) - beta_new(ii)) - Y * beta_new(ii)
+        end do
+        call yu_ps_vonmises_norm(beta_rate, step_norm)
+        step_norm = 2.0d0 / 3.0d0 * k * sqrt(dlambda * dlambda + 1.0d-18) * step_norm
+        call yu_ps_smooth_heaviside(g_stag / (step_norm + 1.0d-12) + 1.0d-10, g_flag)
 
         call yu_ps_dev_inner(g_xi, g_xi, Gn)
         call yu_ps_dev_inner(g_xi, d_beta, Fn)

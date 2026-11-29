@@ -13,6 +13,7 @@ kinematic hardening model (`YUKinematic3D / YUKinematicPS / YUKinematic1D`).
 |---|---|
 | `test_verification.py` | 共通の検査 (`check_model`) を 3D / PS / 1D に回す。3D と PS の手導出は、停留曲面のゲートが切り替わるステップだけ近似と宣言してある (冒頭の docstring)。UMAT をビルドしてあれば、同じ履歴で Python と突き合わせる |
 | `test_model.py` | モデル単体: 親クラスと次元別クラスの一致、停留曲面の更新、残差とヤコビアンの部品 |
+| `test_gate.py` | 停留の判定が増分の大きさに依らないこと: 単調な載荷の後の 1e-8 の増分で、`R` がゲートの無い式のとおり進む (3D / PS / 1D) |
 | `test_analytical_vs_numerical.py` | 3D: 手書きの経路 vs autograd NR (応力・状態・接線・反復数)。1D は収束と単調性の smoke |
 | `test_jacobian_fd.py` | 3D: `calc_jacobian` vs 差分 (停留曲面の状態を毎回再計算した全微分) |
 | `test_plane_stress_p.py` | PS: P 計量の規約、3D・1D との一致、手導出ブロック (`check_hand_blocks`)、手書きの解 (`check_solution`) |
