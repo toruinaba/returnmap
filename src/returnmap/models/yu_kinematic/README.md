@@ -151,7 +151,7 @@ $$
 | `Y=5000`、`B=1` | 3D、平面応力、1D | 不合格。$B > Y$ を外れる | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `C_2=100000` | 3D、平面応力、1D | 不合格。$C_1 > C_2$ を外れる | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `E=1000` | 3D、平面応力、1D | 不合格。$E > E_a$ を外れ、降伏ひずみが 36 % になる。1D は $\mu$ の反復の例外を送出する | [#160](https://github.com/toruinaba/returnmap/issues/160)、[#129](https://github.com/toruinaba/returnmap/issues/129) |
-| `C_1=100000` | 3D、平面応力 | 不合格。手書きの経路が、最初の塑性ステップで収束しない。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
+| `C_1=100000` | 3D、平面応力 | 不合格。手書きの経路が、最初の塑性ステップで収束しない (NR が $\Delta\lambda < 0$ の根に収束し、Python の積分器と UMAT がそれを非収束とする)。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `nu=0.49`、`Y=1` | 3D | 不合格。手書きの経路が、多軸または 2 % の反転繰返しの途中で収束しない。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `k=0`、`b=0` | 3D、平面応力 | 不合格。$\boldsymbol\beta$ が動かず、停留のゲートが常に中間の値になる。全ステップが「手導出の近似」のステップになり、手書きの接線が何とも比べられない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `h=0` | 3D、平面応力、1D | 不合格。$\mu$ の反復の例外を送出する | [#129](https://github.com/toruinaba/returnmap/issues/129) |

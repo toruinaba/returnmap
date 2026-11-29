@@ -547,3 +547,70 @@ class TestUmatShim:
         np.testing.assert_allclose(
             np.asarray(ddsdde), np.asarray(model.elastic_stiffness(state_n)),
             rtol=1e-11, atol=1e-11)
+
+
+# ---------------------------------------------------------------------------
+# The dlambda < 0 gate (fail_code = 5)
+# ---------------------------------------------------------------------------
+
+def test_a_converged_step_never_takes_plastic_strain_back(model):
+    """The contract of the gate, stated on the output: wherever the core reports
+    convergence, eps_eq has not decreased.
+
+    At the typical parameters no increment that converges onto a root with
+    dlambda < 0 has been found for the plane-stress core, so here the gate is
+    exercised in the negative: nothing converged may run backwards.  The test
+    below is where it fires.
+    Increments of 5 to 60 yield strains in 40 random directions, from a state
+    25 steps into straining along eps_11.
+    """
+    from returnmap.models.yu_kinematic.verification import UMATS
+    from returnmap.simulation import PythonIntegrator
+
+    integrator = PythonIntegrator(model)
+    stress, state = np.zeros(3), integrator.initial_state()
+    for _ in range(25):
+        result = integrator.stress_update(np.array([1.0e-3, 0.0, 0.0]), stress, state)
+        stress, state = result.stress, result.state
+
+    umat = next(u for u in UMATS if u.model is YUKinematicPS)
+    core = umat.integrator(model, raise_on_nonconverged=False)
+    rng = np.random.default_rng(1)
+    n_converged = 0
+    for _ in range(40):
+        direction = rng.normal(size=3)
+        direction /= np.max(np.abs(direction))
+        for size in (5, 10, 20, 30, 40, 60):
+            result = core.stress_update(size * model.Y / model.E * direction, stress, state)
+            if result.converged:
+                n_converged += 1
+                assert float(result.state["eps_eq"]) >= float(state["eps_eq"])
+    assert n_converged > 0
+
+
+@pytest.mark.parametrize("stiff", [{"C_1": 1.0e5}, {"C_2": 1.0e5}], ids=["C_1=1e5", "C_2=1e5"])
+def test_the_gate_fires_on_ordinary_increments_when_theta_is_stiff(stiff):
+    """With C_1 or C_2 at 1e5 -- the upper end of their documented range -- the
+    NR converges onto a root with dlambda < 0 on a plastic step of the standard
+    uniaxial history, at the increments that history ordinarily takes.  The
+    core gives the step up where the Python integrator does."""
+    from returnmap.models.yu_kinematic.verification import UMATS
+    from returnmap.simulation import PythonIntegrator
+    from returnmap.verification import standard_histories
+
+    model = YUKinematicPS(**dict(PARAMS, **stiff))
+    python = PythonIntegrator(model, raise_on_nonconverged=False)
+    umat = next(u for u in UMATS if u.model is YUKinematicPS)
+    core = umat.integrator(model, raise_on_nonconverged=False)
+    data = np.asarray(standard_histories(model)["uniaxial"].data, dtype=float)
+    stress, state = np.zeros(model.ntens), python.initial_state()
+    for increment in np.diff(data, axis=0, prepend=np.zeros((1, model.ntens))):
+        result = python.stress_update(increment, stress, state)
+        fortran = core.stress_update(increment, stress, state)
+        if not result.converged:
+            assert float(result.dlambda) < 0.0, "Python gave up for another reason"
+            assert not fortran.converged
+            return
+        assert fortran.converged
+        stress, state = result.stress, result.state
+    pytest.fail("every step converged -- the history never reached the root with dlambda < 0")

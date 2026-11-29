@@ -1076,8 +1076,10 @@ end subroutine yu_ps_inner_mu_newton
 ! r_hist(50)                     [out] : residual norm per NR iteration
 ! fail_code                      [out] : 0 = converged, 1 = outer NR exhausted,
 !                                        2 = mu Newton failed, 3 = linear solve
-!                                        failed.  n_iter alone cannot separate
-!                                        2 from 3 -- both exit early.
+!                                        failed, 5 = converged onto an
+!                                        inadmissible dlambda < 0 root.  n_iter
+!                                        alone cannot separate 2 from 3 -- both
+!                                        exit early.
 ! fail_diag(6)                   [out] : state at the failing iteration:
 !                                        [r_n, Fn, Gn, sqrt_arg, dbeta_norm,
 !                                        dlambda].  sqrt_arg = r_n^2 + 6*h*Fn
@@ -1297,6 +1299,24 @@ subroutine yu_kinematic_ps( &
         fail_diag(6) = dlambda
     end if
 
+    ! ---- KKT admissibility gate --------------------------------------------
+    ! A small residual only says NR found *a* root of the return-mapping system.
+    ! That system also has roots with dlambda < 0 -- plastic strain running
+    ! backwards, a violation of the loading/unloading conditions -- and the
+    ! residual norm cannot tell them from the admissible branch: an increment
+    ! of some tens of yield strains converges onto one as tightly as onto the
+    ! other.  It is rejected here on the sign and reported as non-convergence,
+    ! so the entry asks ABAQUS for a smaller increment instead of handing back
+    ! a stress that is thousands of MPa off.  This is what the Python side
+    ! does: the integrator treats a hand-written result with dlambda < 0 as
+    ! not converged.
+    if (converged == 1 .and. dlambda < 0.0d0) then
+        converged = 0
+        fail_code = 5
+        fail_diag(1) = rstag_n
+        fail_diag(6) = dlambda
+    end if
+
     ! theta_max is updated once, after convergence
     call yu_ps_vonmises_norm(theta_new, theta_norm_final)
     theta_max_out = max(theta_max_n, theta_norm_final)
@@ -1468,7 +1488,7 @@ subroutine umat(STRESS, STATEV, DDSDDE, SSE, SPD, SCD, &
             end if
 
             yu_nfail = yu_nfail + 1
-            if (fail_code == 1) then
+            if (fail_code == 1 .or. fail_code == 5) then
                 yu_nnr = yu_nnr + 1
             else if (fail_code == 2) then
                 yu_nmu = yu_nmu + 1
@@ -1478,7 +1498,8 @@ subroutine umat(STRESS, STATEV, DDSDDE, SSE, SPD, SCD, &
 
             ! Per-point detail, capped (grep "YU-FL"):
             !   YU-FL  code  noel  npt  n_iter  r_n  Fn  Gn  sqrt_arg  |dbeta|  dlambda
-            ! code: 1=NR exhausted, 2=mu Newton, 3=linear solve.
+            ! code: 1=NR exhausted, 2=mu Newton, 3=linear solve,
+            !       5=converged onto dlambda<0.
             ! sqrt_arg = r_n^2 + 6*h*Fn < 0 means the mu equation has no real
             ! root, so no cutback can rescue the point -- the stagnation
             ! formulation itself is out of range there.

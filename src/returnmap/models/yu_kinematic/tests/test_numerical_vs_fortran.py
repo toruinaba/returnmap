@@ -646,3 +646,106 @@ class TestParamOrder:
             f"  actual   (from __doc__):         {actual}"
         )
 
+
+
+# ---------------------------------------------------------------------------
+# TestKKTGate: a root of the NR residual with dlambda < 0 is not a solution
+# ---------------------------------------------------------------------------
+
+def _strained(model, n_steps=25):
+    """Stress and state after ``n_steps`` increments of 1e-3 in eps_11 alone."""
+    from returnmap.simulation import PythonIntegrator
+
+    integrator = PythonIntegrator(model)
+    stress, state = np.zeros(model.ntens), integrator.initial_state()
+    increment = np.zeros(model.ntens)
+    increment[0] = 1.0e-3
+    for _ in range(n_steps):
+        result = integrator.stress_update(increment, stress, state)
+        stress, state = result.stress, result.state
+    return stress, state
+
+
+def _umat_of(model):
+    from returnmap.models.yu_kinematic.verification import UMATS
+
+    return next(umat for umat in UMATS if umat.model is type(model))
+
+
+class TestKKTGate:
+    """The NR residual has roots with dlambda < 0, and a large increment finds one.
+
+    From a state 25 steps into straining along eps_11, one further increment of
+    sixty yield strains converges -- the residual falls below the tolerance --
+    onto dlambda = -0.060: plastic strain running backwards.  The core used to
+    report that as converged, and the entry wrote the stress back.
+    """
+
+    def _increment(self, model):
+        return np.array([60.0 * model.Y / model.E, 0.0, 0.0, 0.0, 0.0, 0.0])
+
+    def test_core_reports_the_root_as_not_converged(self, model):
+        from returnmap.simulation import PythonIntegrator
+
+        stress, state = _strained(model)
+        core = _umat_of(model).integrator(model, raise_on_nonconverged=False)
+        assert not core.stress_update(self._increment(model), stress, state).converged
+        # The Python integrator has always treated it so.
+        python = PythonIntegrator(model, raise_on_nonconverged=False)
+        assert not python.stress_update(self._increment(model), stress, state).converged
+
+    def test_entry_hands_the_increment_back_untouched(self, model):
+        stress, state = _strained(model)
+        entry = _umat_of(model).entry_integrator(model, raise_on_nonconverged=False)
+        result = entry.stress_update(self._increment(model), stress, state)
+        assert not result.converged
+        assert np.array_equal(np.asarray(result.stress), np.asarray(stress))
+        for key, value in result.state.items():
+            assert np.array_equal(np.asarray(value), np.asarray(state[key])), key
+
+    def test_a_converged_step_never_takes_plastic_strain_back(self, model):
+        """The gate's contract, stated on the output: wherever the core reports
+        convergence, eps_eq has not decreased.  Increments of 5 to 60 yield
+        strains along eps_11 and in 40 random directions."""
+        stress, state = _strained(model)
+        core = _umat_of(model).integrator(model, raise_on_nonconverged=False)
+        rng = np.random.default_rng(1)
+        directions = [np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])]
+        directions += [rng.normal(size=6) for _ in range(40)]
+        n_converged = 0
+        for direction in directions:
+            direction = direction / np.max(np.abs(direction))
+            for size in (5, 10, 20, 30, 40, 60):
+                result = core.stress_update(size * model.Y / model.E * direction, stress, state)
+                if result.converged:
+                    n_converged += 1
+                    assert float(result.state["eps_eq"]) >= float(state["eps_eq"])
+        assert n_converged > 0
+
+
+@pytest.mark.parametrize("stiff", [{"C_1": 1.0e5}, {"C_2": 1.0e5}], ids=["C_1=1e5", "C_2=1e5"])
+def test_the_gate_fires_on_ordinary_increments_when_theta_is_stiff(stiff):
+    """With C_1 or C_2 at 1e5 -- the upper end of their documented range -- the
+    NR converges onto a root with dlambda < 0 on a plastic step of the standard
+    uniaxial history, at the increments that history ordinarily takes.  The
+    core gives the step up where the Python integrator does."""
+    from returnmap.models.yu_kinematic.verification import UMATS
+    from returnmap.simulation import PythonIntegrator
+    from returnmap.verification import standard_histories
+
+    model = YUKinematic3D(**dict(PARAMS, **stiff))
+    python = PythonIntegrator(model, raise_on_nonconverged=False)
+    umat = next(u for u in UMATS if u.model is YUKinematic3D)
+    core = umat.integrator(model, raise_on_nonconverged=False)
+    data = np.asarray(standard_histories(model)["uniaxial"].data, dtype=float)
+    stress, state = np.zeros(model.ntens), python.initial_state()
+    for increment in np.diff(data, axis=0, prepend=np.zeros((1, model.ntens))):
+        result = python.stress_update(increment, stress, state)
+        fortran = core.stress_update(increment, stress, state)
+        if not result.converged:
+            assert float(result.dlambda) < 0.0, "Python gave up for another reason"
+            assert not fortran.converged
+            return
+        assert fortran.converged
+        stress, state = result.stress, result.state
+    pytest.fail("every step converged -- the history never reached the root with dlambda < 0")
