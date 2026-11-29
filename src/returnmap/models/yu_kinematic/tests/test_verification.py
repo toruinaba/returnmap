@@ -5,10 +5,10 @@ from ``verification.py``.
 
 The hand derivations of YUKinematic3D and YUKinematicPS are declared
 approximate on one kind of step: where the stagnation gate —
-``smooth_heaviside(g_stag)``, which switches the growth of ``R`` on — is
+``_stagnation_gate``, which switches the growth of ``R`` on — is
 neither 0 nor 1 (``stagnation_gate_in_transition``).  They treat the gate as
-a constant, so on such a step the hand-written tangent, and the
-``[theta][beta]`` and ``[theta][dlambda]`` blocks in plane stress, miss its
+a constant, so on such a step the hand-written tangent, and the four blocks
+of the ``theta`` row in plane stress, miss its
 derivative (measured on the standard multiaxial history: tangent off by 1.2e-4
 in 3D with the gate at 0.0015, by 4.4e-2 in plane stress with the gate at
 0.99).  Stress and state agree with autodiff there as everywhere else.
@@ -64,7 +64,12 @@ def test_the_declared_approximation_covers_only_the_gate_switching(name):
     if name == "YUKinematicPS":
         blocks = report["hand blocks"].reports["all"].blocks
         declared = {key: b.n_approx_points for key, b in blocks.items() if b.n_approx_points}
-        assert set(declared) == {("theta", "beta"), ("theta", "dlambda")}
+        # The gate follows the stress, theta, beta and dlambda (it reads g_stag in
+        # units of the step beta takes), so every block of the theta row is
+        # declared.
+        assert set(declared) == {
+            ("theta", "stress"), ("theta", "theta"), ("theta", "beta"), ("theta", "dlambda"),
+        }
         assert all(n <= 3 for n in declared.values())
         # On those steps the block is off by its own size; elsewhere it is exact.
         assert blocks[("theta", "beta")].approx_err > 0.5

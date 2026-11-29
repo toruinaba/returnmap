@@ -1,7 +1,7 @@
 from copy import deepcopy
 import numpy as np
 import autograd.numpy as anp
-from returnmap.utils.smooth import smooth_sqrt, smooth_max, smooth_heaviside
+from returnmap.utils.smooth import smooth_abs, smooth_sqrt, smooth_max, smooth_heaviside
 from returnmap.core.material import (
     MaterialModel, ParamMeta, hand_block, hand_tangent, verified_against_fortran,
 )
@@ -12,6 +12,10 @@ from returnmap.core.dimension import (
 )
 
 # What the hand derivations leave out, said once and attached to each of them.
+# The gate reads how far beta ends outside the stagnation surface in units of
+# the step beta takes, and that step follows the stress, theta, beta and
+# dlambda: on a step where the gate is in between, every block of the theta
+# row misses its derivative.
 _GATE_NOTE = (
     "the stagnation gate is differentiated as a constant; exact while it is 0 "
     "or 1, not on the step where it switches"
@@ -79,7 +83,41 @@ class YUKinematic(MaterialModel):
         """
         return self.k
 
-    def _stagnation_update(self, r_n, R_n, g_xi, g_stag, d_beta, dlambda):
+    def _beta_step(self, s_xi, beta, dlambda):
+        """How far β moves in the step, ``‖β_new − β_n‖``, taken from its
+        evolution law: ``k · |Δλ| · ‖b/Y · s_xi − β‖``.
+
+        At the solution this is the step β has taken.  It is written from the
+        law rather than as the difference so that it follows ``Δλ`` on every
+        NR iterate — an iterate with ``Δλ > 0`` and β still at ``β_n`` (where
+        a second attempt of the autodiff NR starts) would otherwise divide by
+        nothing.
+        """
+        return self.k * smooth_abs(dlambda, 1.0e-9) * self.vonmises_norm(
+            self.b / self.Y * s_xi - beta)
+
+    def _stagnation_gate(self, g_stag, beta_step):
+        """The gate of the stagnation surface: 0 while β is inside it, 1 once
+        β ends the step outside it.
+
+        ``g_stag`` is read in step lengths, ``g_stag / ‖Δβ‖``: the gate is 1
+        once β ends more than about 1 % of its step outside the surface,
+        whatever the size of the increment and whatever the unit of stress.
+        Its argument used to be ``g_stag`` itself, in stress units, with a
+        transition ±0.0092 wide.  On a step that pushes the surface out
+        ``g_stag`` is about ``‖Δβ‖``, which shrinks with the increment and as
+        β saturates, so small increments and large strains left the gate short
+        of 1 (1/2 in the limit) and ``R`` grew too slowly.
+
+        The 1e-12 added to the step keeps the division defined when β cannot
+        move (``k = 0``, where ``R`` does not grow either, and ``b = 0``,
+        where nothing is left to decide the gate by and rounding decides it --
+        the README, "制約").  The +1e-10 keeps the gate just above 1/2 when
+        ``g_stag`` is exactly zero.
+        """
+        return smooth_heaviside(g_stag / (beta_step + 1.0e-12) + 1.0e-10)
+
+    def _stagnation_update(self, r_n, R_n, g_xi, g_stag, d_beta, dlambda, beta_step):
         """Return the gated ``(delta_q, delta_r, delta_R)``.
 
         The activity gate is applied HERE and nowhere else -- callers add the
@@ -92,8 +130,7 @@ class YUKinematic(MaterialModel):
         mu is an implementation detail of this method, not part of the
         contract: an override may compute the increments without it.
         """
-        # Dead band: shift by +1e-10 so boundary noise activates.
-        g_flag = smooth_heaviside(g_stag + 1.0e-10)
+        g_flag = self._stagnation_gate(g_stag, beta_step)
         Gn = self.deviatoric_inner_product(g_xi, g_xi)
         Fn = self.deviatoric_inner_product(g_xi, d_beta)
         mu = 0.0
@@ -124,9 +161,10 @@ class YUKinematic(MaterialModel):
     def stagnation_gate_in_transition(self, state, state_n):
         """Whether the gate that switches the growth of ``R`` on is in between.
 
-        The gate is ``smooth_heaviside(g_stag)``: 0 while β is inside the
-        stagnation surface, 1 once it is outside, and smooth across a band of
-        about ±0.07 stress units around ``g_stag = 0``.  The hand-derived
+        The gate (``_stagnation_gate``) is 0 while β is inside the stagnation
+        surface, 1 once it ends the step outside it, and smooth across a band
+        in between (β ending within a few per cent of its step of the
+        surface).  The hand-derived
         Jacobian and tangent treat it as a constant — which is what a hard
         switch would be — so they are exact wherever it is 0 or 1 and miss
         its derivative on a step whose converged ``g_stag`` lies in the band.
@@ -138,7 +176,9 @@ class YUKinematic(MaterialModel):
         """
         g_xi = state["beta"] - state_n["q"]
         g_stag = self.vonmises_norm(g_xi) - state_n["r"]
-        gate = float(smooth_heaviside(g_stag + 1.0e-10))
+        # At a solution the step β has taken is the difference itself.
+        beta_step = self.vonmises_norm(state["beta"] - state_n["beta"])
+        gate = float(self._stagnation_gate(g_stag, beta_step))
         return 1.0e-14 < gate < 1.0 - 1.0e-14
 
     def update_state(self, new, dlambda, inc):
@@ -152,8 +192,10 @@ class YUKinematic(MaterialModel):
         theta_norm = self.vonmises_norm(theta_new)
         g_xi = beta_new - q_n
         g_stag = self.vonmises_norm(g_xi) - r_n
+        s_xi = self.dev(new["stress"]) - theta_new - beta_new
         delta_q, delta_r, delta_R = self._stagnation_update(
-            r_n, R_n, g_xi, g_stag, d_beta, dlambda)
+            r_n, R_n, g_xi, g_stag, d_beta, dlambda,
+            self._beta_step(s_xi, beta_new, dlambda))
         return [
             self.R(R_n + delta_R),
             self.q(q_n + delta_q),
@@ -247,8 +289,10 @@ class YUKinematic3D(YUKinematic):
             # evolving on steps whose converged g_stag is negative — 0.30 MPa
             # of stress error via a = B + R − Y in R_theta, so the two routes
             # solved different systems.
+            xi = self.dev(state_new["stress"]) - state_new["theta"] - state_new["beta"]
             delta_q, delta_r, delta_R = self._stagnation_update(
-                state_n["r"], state_n["R"], g_xi, g_stag, d_beta, dlambda)
+                state_n["r"], state_n["R"], g_xi, g_stag, d_beta, dlambda,
+                self._beta_step(xi, state_new["beta"], dlambda))
             state_new["R"] = state_n["R"] + delta_R
             state_new["q"] = state_n["q"] + delta_q
             state_new["r"] = state_n["r"] + delta_r
@@ -567,6 +611,12 @@ class YUKinematicPS(YUKinematic):
         """(2/3)·Y·k: the quadratic-form dlambda is (2/3)Y times smaller."""
         return 2.0 / 3.0 * self.Y * self.k
 
+    def _beta_step(self, s_xi, beta, dlambda):
+        """``‖β_new − β_n‖`` from the plane-stress form of the law of β:
+        ``(2/3) k |Δλ| ‖b · s_xi − Y · β‖``."""
+        return 2.0 / 3.0 * self.k * smooth_abs(dlambda, 1.0e-9) * self.vonmises_norm(
+            self.b * s_xi - self.Y * beta)
+
     def yield_function(self, state):
         s_xi = self.dev(state["stress"]) - state["theta"] - state["beta"]
         return 0.5 * self.deviatoric_inner_product(s_xi, s_xi) - self.Y * self.Y / 3.0
@@ -588,8 +638,10 @@ class YUKinematicPS(YUKinematic):
         theta_norm = self.vonmises_norm(theta_new)
         g_xi = beta_new - q_n
         g_stag = self.vonmises_norm(g_xi) - r_n
+        s_xi = self.dev(new["stress"]) - theta_new - beta_new
         delta_q, delta_r, delta_R = self._stagnation_update(
-            r_n, R_n, g_xi, g_stag, d_beta, dlambda)
+            r_n, R_n, g_xi, g_stag, d_beta, dlambda,
+            self._beta_step(s_xi, beta_new, dlambda))
         return [
             self.R(R_n + delta_R),
             self.q(q_n + delta_q),
@@ -647,8 +699,10 @@ class YUKinematicPS(YUKinematic):
             g_stag = self.vonmises_norm(g_xi) - state_n["r"]
             # Same gate as update_state; see YUKinematic3D for why the
             # hard-branch latch was removed.
+            xi = self.dev(state_new["stress"]) - state_new["theta"] - state_new["beta"]
             delta_q, delta_r, delta_R = self._stagnation_update(
-                state_n["r"], state_n["R"], g_xi, g_stag, d_beta, dlambda)
+                state_n["r"], state_n["R"], g_xi, g_stag, d_beta, dlambda,
+                self._beta_step(xi, state_new["beta"], dlambda))
             state_new["R"] = state_n["R"] + delta_R
             state_new["q"] = state_n["q"] + delta_q
             state_new["r"] = state_n["r"] + delta_r
@@ -760,13 +814,15 @@ class YUKinematicPS(YUKinematic):
             state_n["theta_max"] - (self.B - self.Y)
         )
 
-    @hand_block("theta", "stress")
+    @hand_block("theta", "stress",
+                approx_when="stagnation_gate_in_transition", note=_GATE_NOTE)
     def calc_ft_fs(self, state, dlambda, state_n):
         a = self.B + state["R"] - self.Y
         C_k = self._C_k(state_n)
         return - 2 / 3 * C_k * a * dlambda * np.eye(3)
 
-    @hand_block("theta", "theta")
+    @hand_block("theta", "theta",
+                approx_when="stagnation_gate_in_transition", note=_GATE_NOTE)
     def calc_ft_ft(self, state, dlambda, state_n):
         theta = state["theta"]
         theta_bar = self.vonmises_norm(theta)

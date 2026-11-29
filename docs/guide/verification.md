@@ -131,8 +131,8 @@ YUKinematic1D: every check that applies passes
 
 ```{literalinclude} ../../src/returnmap/models/yu_kinematic/model.py
 :language: python
-:start-at: '@hand_block("theta", "stress")'
-:end-at: "return - 2 / 3 * C_k * a * dlambda * np.eye(3)"
+:start-at: '@hand_block("beta", "stress")'
+:end-at: "return - 2 / 3 * self.k * self.b * dlambda * np.eye(3)"
 :dedent: 4
 ```
 

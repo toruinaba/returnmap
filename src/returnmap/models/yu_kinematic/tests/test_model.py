@@ -167,7 +167,7 @@ def test_stagnation_update_raises_on_mu_non_convergence():
     assert r_n**2 + 6 * model.h * model.deviatoric_inner_product(g_xi, d_beta) < 0
 
     with pytest.raises(ValueError, match="mu"):
-        model._stagnation_update(r_n, 0.0, g_xi, 5.0, d_beta, 1.0e-3)
+        model._stagnation_update(r_n, 0.0, g_xi, 5.0, d_beta, 1.0e-3, model.vonmises_norm(d_beta))
 
 
 def test_stagnation_update_lands_beta_on_the_surface():
@@ -187,7 +187,7 @@ def test_stagnation_update_lands_beta_on_the_surface():
     d_beta = 0.3 * (r_n + g_stag) * direction   # beta advancing: Fn > 0
 
     delta_q, delta_r, _ = model._stagnation_update(
-        r_n, 0.0, g_xi, g_stag, d_beta, 1.0e-3)
+        r_n, 0.0, g_xi, g_stag, d_beta, 1.0e-3, model.vonmises_norm(d_beta))
 
     residual = model.vonmises_norm(g_xi - delta_q) - (r_n + delta_r)
     assert abs(float(residual)) < 1.0e-10, f"beta is {residual:.3e} off the surface"
@@ -213,7 +213,7 @@ def test_stagnation_update_pins_mu_at_zero_when_the_root_is_negative():
     assert 3 * Gn - r_n * (r_n + H0) - 3 * model.h * Fn < 0, "root is not negative here"
 
     delta_q, _delta_r, _ = model._stagnation_update(
-        r_n, 0.0, g_xi, -0.5 * r_n, d_beta, 1.0e-3)
+        r_n, 0.0, g_xi, -0.5 * r_n, d_beta, 1.0e-3, model.vonmises_norm(d_beta))
     npt.assert_allclose(np.asarray(delta_q, dtype=float), np.zeros(6), atol=1e-14)
 
 
@@ -229,8 +229,9 @@ def test_stagnation_update_gates_internally():
     g_xi = np.array([r_n, 0.0, 0.0, 0.0, 0.0, 0.0])
     d_beta = np.zeros(6)
 
-    inside = model._stagnation_update(r_n, 0.0, g_xi, -1.0, d_beta, 1.0e-3)
-    outside = model._stagnation_update(r_n, 0.0, g_xi, +1.0, d_beta, 1.0e-3)
+    # A step of unit length that ends one unit inside, then one unit outside.
+    inside = model._stagnation_update(r_n, 0.0, g_xi, -1.0, d_beta, 1.0e-3, 1.0)
+    outside = model._stagnation_update(r_n, 0.0, g_xi, +1.0, d_beta, 1.0e-3, 1.0)
 
     assert abs(float(inside[2])) < 1.0e-12, "delta_R must be gated off inside the surface"
     assert abs(float(outside[2])) > 1.0e-6, "delta_R must evolve once active"

@@ -1350,6 +1350,7 @@ subroutine yu_kinematic_3d( &
     double precision :: r_vec(19), jac(19,19), dx(19,1)
     double precision :: r_norm, xi_trial(6), dev_s(6), xi_trial_norm
     double precision :: g_xi(6), d_beta(6), stag_norm, g_stag, g_flag
+    double precision :: beta_rate(6), step_norm
     double precision :: Gn, Fn, mu, delta_q(6), delta_rstag, delta_Rbnd, s_fac
     double precision :: H_mu_fin, theta_new_norm, theta_max_cand
     integer :: iter, ii, jj, info_lu, info_mu
@@ -1482,7 +1483,20 @@ subroutine yu_kinematic_3d( &
         end do
         call yu_vonmises_norm(g_xi, stag_norm)
         g_stag = stag_norm - rstag_n
-        call yu_smooth_heaviside(g_stag + 1.0d-10, g_flag)
+        ! The gate reads g_stag in step lengths, g_stag / ||d_beta||: it is 1
+        ! once beta ends more than about 1 % of its step outside the surface,
+        ! whatever the size of the increment and the unit of stress (Python:
+        ! _stagnation_gate).  Read in stress units, as it used to be, it stayed
+        ! short of 1 on small increments and as beta saturates, and R grew too
+        ! slowly.  The step of beta is taken from its evolution law (Python:
+        ! _beta_step), so that it follows dlambda on every iterate.
+        call yu_deviatoric(stress_new, dev_s)
+        do ii = 1, 6
+            beta_rate(ii) = b_kin / Y * (dev_s(ii) - theta_new(ii) - beta_new(ii)) - beta_new(ii)
+        end do
+        call yu_vonmises_norm(beta_rate, step_norm)
+        step_norm = k * sqrt(dlambda * dlambda + 1.0d-18) * step_norm
+        call yu_smooth_heaviside(g_stag / (step_norm + 1.0d-12) + 1.0d-10, g_flag)
 
         ! deviatoric_inner_product for SOLID_3D:
         !   Gn = sum(g_xi(1:3)^2) + 2*sum(g_xi(4:6)^2)   (Mandel)

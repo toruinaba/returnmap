@@ -104,10 +104,11 @@ print(f"単軸ひずみ: σ11 = {confined.stress[-1, 0]:7.1f} MPa, σ22 = {confi
 print(f"単軸応力  : σ11 = {uniaxial.stress[-1, 0]:7.1f} MPa, σ22 = {abs(uniaxial.stress[-1, 1]):7.1f} MPa")
 
 # %% 6. 非収束時の扱い
-from returnmap.models import YUKinematic1D
+from returnmap.models import YUKinematic3D
 
-yu = YUKinematic1D.at_defaults()
-coarse = FieldHistory.cyclic_strain([0.02, -0.02, 0.02], n_per_segment=5)      # 折返しの後は 1 ステップ 0.8 %
+yu = YUKinematic3D.at_defaults()
+# ε11 を 0.5 % まで 5 ステップ、その後は 1 ステップ 1 % (ほかのひずみ成分は 0)
+coarse = FieldHistory.cyclic_strain([0.005, 0.055], n_per_segment=5, ntens=yu.ntens)
 
 try:
     StrainDriver(PythonIntegrator(yu)).run(coarse)
@@ -120,7 +121,7 @@ print(partial.converged, partial.failed_step, len(partial.stress))
 # %% 6b. 対処
 from returnmap.simulation import SubSteppingIntegrator
 
-fine = FieldHistory.cyclic_strain([0.02, -0.02, 0.02], n_per_segment=20)        # 刻みを細かくする
+fine = FieldHistory.cyclic_strain([0.005, 0.055], n_per_segment=20, ntens=yu.ntens)   # 刻みを細かくする
 print(StrainDriver(PythonIntegrator(yu)).run(fine).converged)
 
 split = StrainDriver(SubSteppingIntegrator(PythonIntegrator(yu))).run(coarse)   # 増分の自動分割
