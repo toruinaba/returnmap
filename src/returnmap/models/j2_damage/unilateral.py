@@ -33,7 +33,7 @@ Unknowns and residuals
     R_σ  = σ̃ − C0 : ∂ψ*/∂σ(σ, D_{n+1})            (genuinely coupled: implicit)
     R_Δλ = f(σ̃, ep) = σ̃_vm − (σ_y0 + H ep)
     R_σ̃ = σ̃ − σ̃_trial + Δλ C0 ñ(σ̃)             (undamaged J2)
-    R_D  = E · [D − D_n − (Y(σ, D)/S)^s Δp_D]
+    R_D  = E · [D − min(D_n + (Y(σ, D)/S)^s Δp_D, D_c)]
 
 ε_e and Y are both taken from ψ* by autodiff, so the potential is the single
 source of truth.  Their Jacobians need ∂²ψ*/∂σ², i.e. P± — provided by
@@ -50,7 +50,9 @@ plastic consistent tangent differentiate through it exactly.
 Limitations
 -----------
 - Zero-eigenvalue convention c is provisional (spectral.DEFAULT_HEAVISIDE_AT_ZERO).
-- No failure criterion: as D → 1 the tension branch of ψ* blows up.
+- No failure criterion: D stops at the critical damage D_c and the
+  computation goes on.  D_c < 1 keeps the tension branch of ψ* (1/(1 − D))
+  finite.
 - ``elastic_stiffness`` returns (1−D) C0 as a *reference* stiffness for
   drivers' initial guesses and user hooks; the true elastic tangent is
   state- and direction-dependent and comes from the predictor.
@@ -64,8 +66,8 @@ from autograd.extend import defvjp, primitive
 from returnmap.core.dimension import PLANE_STRESS, SOLID_3D, UNIAXIAL_1D
 from returnmap.core.material import MaterialModel, ParamMeta
 from returnmap.core.state import Explicit, Implicit, NTENS, SCALAR
+from returnmap.models.damage_law import LemaitreDamage
 from returnmap.models.j2_damage.damage import J2IsotropicDamage
-from returnmap.utils.smooth import smooth_macaulay
 from returnmap.utils.spectral import (
     DEFAULT_HEAVISIDE_AT_ZERO, macaulay_sq, neg_macaulay_sq, negative_part_sq,
     positive_part_sq,
@@ -136,7 +138,7 @@ defvjp(_nominal_from_effective, _nominal_from_effective_vjp)
 # Model
 # ---------------------------------------------------------------------------
 
-class J2IsotropicDamageUnilateral(MaterialModel):
+class J2IsotropicDamageUnilateral(LemaitreDamage, MaterialModel):
     """J2 + weakly coupled Lemaitre damage, quasi-unilateral (crack-closure) stress.
 
     See the module docstring for the formulation.  Use the concrete classes
@@ -145,7 +147,7 @@ class J2IsotropicDamageUnilateral(MaterialModel):
 
     Parameters
     ----------
-    E, nu, sigma_y0, H, S, s, p_D
+    E, nu, sigma_y0, H, S, s, p_D, D_c
         As in :class:`~returnmap.models.J2IsotropicDamage`.
     h : float
         Crack-closure parameter: compressive stiffness (1 − hD)E, and the
@@ -155,7 +157,7 @@ class J2IsotropicDamageUnilateral(MaterialModel):
         :mod:`returnmap.utils`).  Provisional default 1/2.
     """
 
-    param_names = ["E", "nu", "sigma_y0", "H", "S", "s", "p_D", "h"]
+    param_names = [*J2IsotropicDamage.param_names, "h"]
     param_meta = {
         **J2IsotropicDamage.param_meta,
         "h": ParamMeta(doc="Crack-closure parameter (compressive stiffness (1−hD)E)",
@@ -235,11 +237,10 @@ class J2IsotropicDamageUnilateral(MaterialModel):
         # σ̃_trial is the predictor's own value, not re-derived from Δε here.
         R_eff = (s_eff - inc.trial["stress_eff"]
                  + dlambda * (C0 @ self.flow(new).strain_like))
-        dp_D = (smooth_macaulay(new["ep"] - self.p_D)
-                - smooth_macaulay(state_n["ep"] - self.p_D))
         Y = self.energy_release_rate(sigma, D_1)
         # E-scaled into stress units: the NR tolerance is stress-scaled.
-        R_D = self.E * (D_1 - state_n["D"] - (Y / self.S) ** self.s * dp_D)
+        R_D = self.E * (
+            D_1 - self.damage_update(state_n["D"], Y, new["ep"], state_n["ep"]))
         return [self.stress(R_stress), self.stress_eff(R_eff), self.D(R_D)]
 
 

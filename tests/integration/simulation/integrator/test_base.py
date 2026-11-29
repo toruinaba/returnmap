@@ -22,8 +22,7 @@ from returnmap.core import (
 )
 from returnmap.models import (
     AFKinematic, AFKinematic3D, AFKinematicPS, J2Isotropic, J2Isotropic3D,
-    J2IsotropicDamageUnilateral1D, J2IsotropicDamageUnilateral3D,
-    J2IsotropicDamageUnilateralPS, OWKinematic1D, OWKinematic3D,
+    OWKinematic1D, OWKinematic3D,
     YUKinematic1D, YUKinematic3D,
 )
 from returnmap.simulation import (
@@ -1370,6 +1369,44 @@ def _first_step(model, n_yield_strains, **kw):
     return integrator.stress_update(deps, np.zeros(model.ntens), integrator.initial_state())
 
 
+def _axial_step(model, axial_strain, **kw):
+    """One axial strain step from the virgin state."""
+    integrator = PythonNumericalIntegrator(model, **kw)
+    deps = np.zeros(model.ntens)
+    deps[0] = axial_strain
+    return integrator.stress_update(deps, np.zeros(model.ntens), integrator.initial_state())
+
+
+class _SqrtHardening(J2Isotropic):
+    """J2 with the yield stress ``σ_y0 + H sqrt(ep)``: Newton needs several
+    updates.  Counts the calls of ``update_state``, and raises on the
+    ``raise_at``-th of them (and on no other)."""
+
+    def __init__(self, *, raise_at=None, **params):
+        super().__init__(**params)
+        self.raise_at = raise_at
+        self.calls = 0
+
+    def yield_function(self, state):
+        hardening = self.H * anp.sqrt(state["ep"] + 1.0e-8)
+        return self.vonmises(state["stress"]) - (self.sigma_y0 + hardening)
+
+    def update_state(self, new, dlambda, inc):
+        self.calls += 1
+        if self.calls == self.raise_at:
+            raise FloatingPointError("overflow in the model")
+        return [self.ep(inc.state_n["ep"] + dlambda)]
+
+
+class _YieldFunctionOfNothing(MaterialModel):
+    """A yield function that depends on nothing: the Δλ row of the Jacobian is zero."""
+
+    param_names = ["E", "nu"]
+
+    def yield_function(self, state):
+        return 1.0 + 0.0 * anp.sum(state["stress"])
+
+
 class TestRestart:
     """The numerical return mapping starts a failed step over, once.
 
@@ -1381,11 +1418,13 @@ class TestRestart:
       reaches the root with Δλ > 0 of the same equations.
     * ``YUKinematic3D``, 5 yield strains: Newton from Δλ = 0 runs into
       non-finite values.  So does the model's hand-written solver.
-    * ``OWKinematic1D`` with an absurd recovery term, and the damage model in
-      plane stress at 40 yield strains: neither attempt solves the step.
-    * The damage model in 3D at 20 yield strains: the second attempt raises.
-    * The damage model in 1D at 100 yield strains: the first attempt meets a
-      singular Jacobian and there is nothing to start a second one from.
+    * ``OWKinematic1D`` with an absurd recovery term: neither attempt solves
+      the step.
+
+    The remaining ways for the two attempts to end are made to happen, with
+    models written for the purpose (below): both run out of iterations, the
+    second raises, and the first meets a singular Jacobian with nothing to
+    start a second one from.
     """
 
     YU = YUKinematic1D.at_defaults()
@@ -1503,21 +1542,28 @@ class TestRestart:
         with pytest.raises(RuntimeError, match="first attempt, from Δλ = 0, ended on Δλ = "):
             _first_step(self.UNSOLVABLE, 1.3)
 
+    SQRT = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=2_000.0)
+
     def test_running_out_of_iterations_twice(self):
-        model = J2IsotropicDamageUnilateralPS.at_defaults()
-        with np.errstate(all="ignore"):
-            on = _first_step(model, 40, **self.ON)
-            assert on.converged is False and on.n_restarts == 1
-            assert on.n_iterations == 100
-            with pytest.raises(RuntimeError, match="ended on no convergence"):
-                _first_step(model, 40)
+        """Two updates are not enough for either attempt on this model."""
+        short = dict(max_iter=2)
+        on = _axial_step(_SqrtHardening(**self.SQRT), 5e-3, **short, **self.ON)
+        assert on.converged is False and on.n_restarts == 1
+        assert on.n_iterations == 4
+        with pytest.raises(RuntimeError, match="ended on no convergence"):
+            _axial_step(_SqrtHardening(**self.SQRT), 5e-3, **short)
 
     def test_a_second_attempt_that_raises_leaves_the_first_outcome(self):
         """A reported failure must not become a raised one because of the extra attempt."""
-        model = J2IsotropicDamageUnilateral3D.at_defaults()
-        with np.errstate(all="ignore"):
-            off = _first_step(model, 20, **self.OFF)
-            on = _first_step(model, 20, **self.ON)
+        short = dict(max_iter=2)
+        first_only = _SqrtHardening(**self.SQRT)
+        off = _axial_step(first_only, 5e-3, **short, **self.OFF)
+        # The last call of that run built the state it returned; in a run
+        # with a second attempt, the call of that number is the first
+        # evaluation the second attempt makes.
+        model = _SqrtHardening(raise_at=first_only.calls, **self.SQRT)
+        on = _axial_step(model, 5e-3, **short, **self.ON)
+        assert model.calls > first_only.calls                 # the second attempt was started
         assert on.converged is False and on.n_restarts == 0
         assert on.n_iterations == off.n_iterations
         np.testing.assert_array_equal(
@@ -1525,9 +1571,9 @@ class TestRestart:
 
     @pytest.mark.parametrize("kw", [OFF, ON], ids=["off", "on"])
     def test_a_singular_jacobian_with_nothing_to_restart_from_is_raised(self, kw):
-        model = J2IsotropicDamageUnilateral1D.at_defaults()
-        with np.errstate(all="ignore"), pytest.raises(np.linalg.LinAlgError):
-            _first_step(model, 100, **kw)
+        model = _YieldFunctionOfNothing(E=210_000.0, nu=0.3)
+        with pytest.raises(np.linalg.LinAlgError):
+            _axial_step(model, 5e-3, **kw)
 
     def test_zero_iterations_allowed(self):
         """max_iter=0 leaves nothing in the record to quote; it must not trip."""

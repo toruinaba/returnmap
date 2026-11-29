@@ -10,7 +10,7 @@ from returnmap.models import (
     J2IsotropicDamageUnilateral1D,
 )
 
-P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0, S=0.5, s=1.0, p_D=0.01)
+P = dict(E=200000.0, nu=0.3, sigma_y0=250.0, H=2000.0, S=0.5, s=1.0, p_D=0.01, D_c=0.9)
 CLASSES = [J2IsotropicDamageUnilateral3D, J2IsotropicDamageUnilateralPS,
            J2IsotropicDamageUnilateral1D]
 

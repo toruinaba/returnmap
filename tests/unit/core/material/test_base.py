@@ -631,20 +631,22 @@ def test_parameters_are_keyword_only():
 
 def test_reference_models_have_no_default_parameters():
     """p_D and h used to default; a default is a value PROPS never sees."""
-    with pytest.raises(TypeError, match=r"missing parameters \['p_D'\]"):
+    with pytest.raises(TypeError, match=r"missing parameters \['p_D', 'D_c'\]"):
         J2IsotropicDamage3D(**_DMG)
+    with pytest.raises(TypeError, match=r"missing parameters \['D_c'\]"):
+        J2IsotropicDamage3D(**_DMG, p_D=0.0)
     with pytest.raises(TypeError, match=r"missing parameters \['h'\]"):
-        J2IsotropicDamageCrackClosure3D(**_DMG, p_D=0.0)
+        J2IsotropicDamageCrackClosure3D(**_DMG, p_D=0.0, D_c=0.5)
 
 
 def test_non_parameter_setting_goes_through_an_init_override():
     """The unilateral model's Heaviside value is a setting, not a parameter."""
-    m = J2IsotropicDamageUnilateral3D(c=0.25, **_DMG, p_D=0.0, h=0.2)
+    m = J2IsotropicDamageUnilateral3D(c=0.25, **_DMG, p_D=0.0, D_c=0.5, h=0.2)
     assert m.c == 0.25
     assert "c" not in m.params
-    assert J2IsotropicDamageUnilateral3D(**_DMG, p_D=0.0, h=0.2).c == 0.5
+    assert J2IsotropicDamageUnilateral3D(**_DMG, p_D=0.0, D_c=0.5, h=0.2).c == 0.5
     with pytest.raises(TypeError, match=r"missing parameters \['h'\]"):
-        J2IsotropicDamageUnilateral3D(c=0.25, **_DMG, p_D=0.0)
+        J2IsotropicDamageUnilateral3D(c=0.25, **_DMG, p_D=0.0, D_c=0.5)
 
 
 def test_at_defaults_builds_the_model_at_its_documented_values():
@@ -755,7 +757,7 @@ def test_with_params_keeps_the_dimension_of_an_open_class():
 
 def test_with_params_keeps_non_parameter_settings():
     """What rebuilding through the constructor would lose."""
-    m = J2IsotropicDamageUnilateral3D(c=0.25, **_DMG, p_D=0.0, h=0.2)
+    m = J2IsotropicDamageUnilateral3D(c=0.25, **_DMG, p_D=0.0, D_c=0.5, h=0.2)
     n = m.with_params(S=0.8)
     assert n.c == 0.25
     assert n.S == 0.8
@@ -763,7 +765,7 @@ def test_with_params_keeps_non_parameter_settings():
 
 
 def test_with_params_rejects_names_that_are_not_parameters():
-    m = J2IsotropicDamageUnilateral3D(**_DMG, p_D=0.0, h=0.2)
+    m = J2IsotropicDamageUnilateral3D(**_DMG, p_D=0.0, D_c=0.5, h=0.2)
     with pytest.raises(TypeError, match=r"with_params: unexpected \['c'\]"):
         m.with_params(c=0.25)          # a setting, not a parameter
     with pytest.raises(TypeError, match=r"unexpected \['sigma_y'\]"):
@@ -851,6 +853,8 @@ def test_reference_models_fix_the_dimension_their_name_says():
 
     for name in models.__all__:
         cls = getattr(models, name)
+        if not issubclass(cls, MaterialModel):
+            continue        # a part families share (LemaitreDamage), not a model
         suffix = next((s for s in ("3D", "PS", "1D") if name.endswith(s)), None)
         if suffix is None:
             assert cls._fixed_dimension is None, name

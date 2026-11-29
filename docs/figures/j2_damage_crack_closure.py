@@ -39,7 +39,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Models (MPa) — identical except for the crack-closure parameter h
 # ---------------------------------------------------------------------------
-P = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=1_500.0, S=0.6, s=1.0, p_D=0.0)
+P = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=1_500.0, S=0.6, s=1.0, p_D=0.0, D_c=0.9)
 H_VALUES = [1.0, 0.2, 0.0]
 
 # Symmetric strain cycling ±1 %, starting in tension.  Isotropic hardening is

@@ -7,7 +7,7 @@
 
 ### 損傷の進展と剛性の低下
 
-`J2IsotropicDamage1D` の単調引張に、除荷と再載荷を挟んだ履歴 (`S = 0.3`、`s = 1.0`、`p_D = 0.02`)。スクリプトは `docs/figures/j2_damage.py` である。
+`J2IsotropicDamage1D` の単調引張に、除荷と再載荷を挟んだ履歴 (`S = 0.3`、`s = 1.0`、`p_D = 0.02`。`D_c = 0.99` として、図の範囲では限界損傷に達しない)。スクリプトは `docs/figures/j2_damage.py` である。
 
 ![J2IsotropicDamage1D: 応力-ひずみ、損傷、弾性剛性の比](img/j2_damage.png)
 

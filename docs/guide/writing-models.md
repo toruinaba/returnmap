@@ -150,7 +150,7 @@
 | `smooth_max(a, b)`、`smooth_min(a, b)` | `max`、`min` | — |
 | `smooth_heaviside(x, beta=500)` | `x > 0` による切り替え | ½ (1 + tanh(βx/2)) |
 
-使用例は、4 節の `J2IsotropicDamage.state_residual` (しきい値を超えた分を `smooth_macaulay` で求める) と、`YUKinematic` の硬化係数の切り替え (`smooth_heaviside`) である。
+使用例は、損傷則 `LemaitreDamage.damage_update` (しきい値を超えた分を `smooth_macaulay` で求める。4 節の `J2IsotropicDamage.state_residual` が呼ぶ) と、`YUKinematic` の硬化係数の切り替え (`smooth_heaviside`) である。
 
 | 項目 | 内容 |
 |---|---|

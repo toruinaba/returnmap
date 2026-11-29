@@ -1,10 +1,15 @@
-"""Reference models, one family per subpackage.
+"""Reference models, one family per subpackage, and the parts families share.
 
 A family directory holds everything that belongs to one model: the model
 itself, its formulation, its Fortran UMAT if it has one, and its tests.  The
 names are imported from here — ``from returnmap.models import J2Isotropic3D``.
+
+A part that does not belong to one family — a law several models can be
+coupled to — is a mix-in next to the families
+(:class:`~returnmap.models.LemaitreDamage`).
 """
 
+from returnmap.models.damage_law import LemaitreDamage
 from returnmap.models.j2_isotropic import (
     J2Isotropic,
     J2Isotropic3D,
@@ -93,4 +98,6 @@ __all__ = [
     "YUKinematic3D",
     "YUKinematicPS",
     "YUKinematic1D",
+    # a law several models can be coupled to
+    "LemaitreDamage",
 ]

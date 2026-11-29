@@ -16,6 +16,7 @@ sigma_y0 : initial yield stress (effective space)
 H        : linear isotropic hardening modulus (effective space)
 S, s     : Lemaitre damage strength [stress] and exponent [-]
 p_D      : damage threshold on the equivalent plastic strain
+D_c      : critical damage — D is held at this value
 
 Internal state
 --------------
@@ -28,10 +29,15 @@ Yield function (effective space)::
 
     f = σ̃_vm − (σ_y0 + H ep),    σ̃ = σ / (1 − D)
 
-Damage (Lemaitre, gated by the threshold p_D)::
+Damage (Lemaitre, gated by the threshold p_D, held at the critical damage D_c)::
 
-    Y  = σ̃ : C0⁻¹ : σ̃ / 2 = [ (2/3)(1+ν) σ̃_vm² + 3(1−2ν) σ̃_H² ] / (2E)
-    ΔD = (Y/S)^s · Δp_D,     Δp_D = ⟨ep_{n+1} − p_D⟩ − ⟨ep_n − p_D⟩
+    Y       = σ̃ : C0⁻¹ : σ̃ / 2 = [ (2/3)(1+ν) σ̃_vm² + 3(1−2ν) σ̃_H² ] / (2E)
+    D_{n+1} = min(D_n + (Y/S)^s · Δp_D, D_c),   Δp_D = ⟨ep_{n+1} − p_D⟩ − ⟨ep_n − p_D⟩
+
+The law, the threshold and the cut-off are
+:class:`~returnmap.models.LemaitreDamage` — the part of the model that does
+not depend on its plasticity, shared with any other model that couples
+damage.  What is written here is Y and the map between σ and σ̃.
 
 The D residual row is multiplied by E so that it carries stress units like
 the other rows (the NR tolerance is stress-scaled).
@@ -65,9 +71,9 @@ Limitations
   freeze D, and their tangent (1 − D_n) C0 is exact for that reason.  A
   damage law that evolves during elastic steps is not expressible on the
   elastic branch of :meth:`stress_update`.
-- No failure criterion: the model has no critical damage D_c and does not
-  delete elements.  As D → 1 the σ row becomes singular (the 1/(1 − D)
-  scaling), so keep loading well short of that.
+- No failure criterion: D stops at the critical damage D_c and the
+  computation goes on with the stiffness (1 − D_c) C0; nothing is removed.
+  D_c < 1 keeps the 1/(1 − D) scaling of the σ row away from its singularity.
 """
 
 import autograd
@@ -78,12 +84,12 @@ from returnmap.core.state import (
     Explicit, Implicit, Increment, NTENS, SCALAR, State, StateResidual, StateUpdate,
 )
 from returnmap.core.dimension import SOLID_3D, PLANE_STRESS, UNIAXIAL_1D
-from returnmap.utils.smooth import smooth_macaulay
+from returnmap.models.damage_law import LemaitreDamage
 from returnmap.utils.spectral import negative_part_sq, positive_part_sq
 from returnmap._typing import Scalar as ScalarType, Stiffness, StressVec, StateDict
 
 
-class J2IsotropicDamage(MaterialModel):
+class J2IsotropicDamage(LemaitreDamage, MaterialModel):
     """J2 isotropic hardening + weakly coupled Lemaitre damage, any stress state.
 
     Use one of the concrete classes (:class:`J2IsotropicDamage3D`,
@@ -103,9 +109,11 @@ class J2IsotropicDamage(MaterialModel):
         Lemaitre damage strength and exponent.
     p_D : float
         Damage threshold on ep.
+    D_c : float
+        Critical damage, ``0 <= D_c < 1``: D is held at this value.
     """
 
-    param_names = ["E", "nu", "sigma_y0", "H", "S", "s", "p_D"]
+    param_names = ["E", "nu", "sigma_y0", "H", *LemaitreDamage.damage_param_names]
     param_meta = {
         "E": ParamMeta(doc="Young's modulus (undamaged)", unit="MPa",
                        default=210_000.0, bounds=(1e3, 1e6)),
@@ -114,11 +122,7 @@ class J2IsotropicDamage(MaterialModel):
                               default=250.0, bounds=(1.0, 5e3)),
         "H": ParamMeta(doc="Isotropic hardening modulus (effective, linear)", unit="MPa",
                        default=1000.0, bounds=(0.0, 1e5)),
-        "S": ParamMeta(doc="Lemaitre damage strength", unit="MPa",
-                       default=1.0, bounds=(1e-3, 1e3)),
-        "s": ParamMeta(doc="Lemaitre damage exponent", default=1.0, bounds=(0.1, 10.0)),
-        "p_D": ParamMeta(doc="Damage threshold on equivalent plastic strain",
-                         default=0.0, bounds=(0.0, 1.0)),
+        **LemaitreDamage.damage_param_meta,
     }
 
     stress = Implicit(shape=NTENS, doc="nominal Cauchy stress σ = (1 − D) σ̃")
@@ -173,7 +177,7 @@ class J2IsotropicDamage(MaterialModel):
     def state_residual(
         self, new: "State | StateDict", dlambda: ScalarType, inc: Increment,
     ) -> list[StateResidual]:
-        """Scaled effective-space return for σ and Lemaitre backward Euler for D."""
+        """Scaled effective-space return for σ and the Lemaitre law, held at D_c, for D."""
         state_n = inc.state_n
         D_n, D_1 = state_n["D"], new["D"]
         C0 = self.undamaged_stiffness()
@@ -182,13 +186,11 @@ class J2IsotropicDamage(MaterialModel):
         R_stress = ((1.0 - D_n) / (1.0 - D_1)) * new["stress"] - inc.trial["stress"] \
             + dlambda * (1.0 - D_n) * (C0 @ n)
 
-        dp_D = (smooth_macaulay(new["ep"] - self.p_D)
-                - smooth_macaulay(state_n["ep"] - self.p_D))
         Y = self.energy_release_rate(self.effective_stress(new))
         # Scaled by E into stress units: the NR tolerance is tol·max(1, ‖σ_trial‖∞)
         # (stress units), so an unscaled dimensionless D row would stop with D
         # accurate only to ~tol·‖σ‖ — around 1e-8 at MPa scale.
-        R_D = self.E * (D_1 - D_n - (Y / self.S) ** self.s * dp_D)
+        R_D = self.E * (D_1 - self.damage_update(D_n, Y, new["ep"], state_n["ep"]))
 
         return [self.stress(R_stress), self.D(R_D)]
 
