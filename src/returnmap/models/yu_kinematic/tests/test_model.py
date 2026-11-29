@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import numpy.testing as npt
 from returnmap.models import YUKinematic3D, YUKinematicPS, YUKinematic1D
-from returnmap.core import SOLID_3D, PLANE_STRESS_P, UNIAXIAL_1D
+from returnmap.core import SOLID_3D, PLANE_STRESS_P, UNIAXIAL_1D, StepFailure
 from returnmap.verification import make_increment
 
 PARAMS = dict(
@@ -153,6 +153,9 @@ def test_update_state_rn_zero_returns_mu_zero():
 def test_stagnation_update_raises_on_mu_non_convergence():
     """B-2 lock-in: mu non-convergence must raise, not return a corrupt increment.
 
+    What it raises is ``StepFailure``: the integrator takes it for a step that
+    did not converge, not for a mistake in the call.
+
     The mu equation's radicand is r_n² + 6·h·Fn.  Fn goes negative when beta
     moves away from the stagnation centre, and once |Fn| exceeds r_n²/(6h) the
     radicand is negative, so mu has no real root and the inner Newton spins to
@@ -166,7 +169,7 @@ def test_stagnation_update_raises_on_mu_non_convergence():
     d_beta = -g_xi  # beta receding from the centre: Fn < 0
     assert r_n**2 + 6 * model.h * model.deviatoric_inner_product(g_xi, d_beta) < 0
 
-    with pytest.raises(ValueError, match="mu"):
+    with pytest.raises(StepFailure, match="mu"):
         model._stagnation_update(r_n, 0.0, g_xi, 5.0, d_beta, 1.0e-3, model.vonmises_norm(d_beta))
 
 

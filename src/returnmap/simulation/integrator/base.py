@@ -9,6 +9,7 @@ import autograd
 import autograd.numpy as anp
 import numpy as np
 
+from returnmap.core.errors import StepFailure
 from returnmap.core.result import ReturnMappingResult, StressUpdateResult
 from returnmap.core.dimension import StressDimension
 from returnmap.core.state import Increment
@@ -53,6 +54,9 @@ class StressIntegrator(Protocol):
     governs the integrator's own return mapping, and the drivers apply the same
     setting to their outer Newton-Raphson loop: ``True`` raises
     ``RuntimeError``, ``False`` reports ``converged=False`` as a value.
+    A model that cannot complete a step says so by raising
+    :class:`~returnmap.core.StepFailure` (a ``RuntimeError``); that is a step
+    that did not converge, under the same switch.
     """
 
     @property
@@ -347,40 +351,58 @@ class _PythonIntegratorBase:
     # ------------------------------------------------------------------
 
     def _newton_iterations(self, residual_fn, jac_fn, x, tol_eff: float) -> tuple:
-        """Newton iterations from ``x``: ``(x, residual_history, n_iterations, converged)``."""
+        """Newton iterations from ``x``.
+
+        Returns ``(x, residual_history, n_iterations, converged, refused)``.
+        ``refused`` is the :class:`~returnmap.core.StepFailure` the model
+        raised at an iterate, if it did: the attempt ends there, not
+        converged, and ``x`` is the last iterate the residual was evaluated
+        at (the start, if the model refused the start itself).
+        """
         use_broyden = self._nr_jacobian == "broyden"
 
         residual_history = []
         n_iterations = 0
         converged = False
+        refused: "StepFailure | None" = None
         J: "np.ndarray | None" = None
         R_prev: "np.ndarray | None" = None
         dx_prev: "np.ndarray | None" = None
+        x_evaluated = x
         for _ in range(self._max_iter):
-            R = np.array(residual_fn(x))
+            try:
+                R = np.array(residual_fn(x))
+            except StepFailure as exc:
+                refused, x = exc, x_evaluated
+                break
+            x_evaluated = x
             norm = float(np.linalg.norm(R))
             residual_history.append(norm)
             if norm < tol_eff:
                 converged = True
                 break
 
-            if J is None or not use_broyden:
-                J = np.array(jac_fn(x))
-            elif norm >= residual_history[-2]:
-                # The Broyden approximation stopped making progress — fall
-                # back to the exact Jacobian for this iteration.
-                J = np.array(jac_fn(x))
-            else:
-                # Broyden "good" rank-1 update: J += (ΔR − J Δx) Δxᵀ / (ΔxᵀΔx).
-                dR = R - R_prev
-                J = J + np.outer(dR - J @ dx_prev, dx_prev) / float(dx_prev @ dx_prev)
+            try:
+                if J is None or not use_broyden:
+                    J = np.array(jac_fn(x))
+                elif norm >= residual_history[-2]:
+                    # The Broyden approximation stopped making progress — fall
+                    # back to the exact Jacobian for this iteration.
+                    J = np.array(jac_fn(x))
+                else:
+                    # Broyden "good" rank-1 update: J += (ΔR − J Δx) Δxᵀ / (ΔxᵀΔx).
+                    dR = R - R_prev
+                    J = J + np.outer(dR - J @ dx_prev, dx_prev) / float(dx_prev @ dx_prev)
+            except StepFailure as exc:
+                refused = exc
+                break
 
             dx = np.linalg.solve(J, R)
             x = x - anp.array(dx)
             R_prev, dx_prev = R, -dx
             n_iterations += 1
 
-        return x, residual_history, n_iterations, converged
+        return x, residual_history, n_iterations, converged, refused
 
     def _plastic_start(self, residual_fn, jac_fn, layout, inc: Increment):
         """Start of the second attempt: σ_trial with a plastic estimate of Δλ.
@@ -429,6 +451,12 @@ class _PythonIntegratorBase:
         attempt that converges has found a root of the same step — not a
         different integration of it, as subdividing the increment would be.
 
+        An iterate the model refuses (:class:`~returnmap.core.StepFailure`
+        out of the residual) is one more way for an attempt to fail.  A step
+        that ends on it is not converged: the exception is raised, or, with
+        ``raise_on_nonconverged=False``, the last iterate the model accepted
+        is returned (the trial point, if it accepted none).
+
         Returns ``(stress, state, dlambda, n_iterations, residual_history,
         converged, n_restarts)``.  With a restart, ``n_iterations`` counts the
         updates of both attempts and ``residual_history`` holds both, the
@@ -471,9 +499,10 @@ class _PythonIntegratorBase:
         # It is raised as before unless a second attempt takes its place; the
         # second attempt's own LinAlgError propagates.
         singular: "np.linalg.LinAlgError | None" = None
+        refused: "StepFailure | None" = None
         try:
-            x, residual_history, n_iterations, converged = self._newton_iterations(
-                residual_fn, jac_fn, x, tol_eff)
+            x, residual_history, n_iterations, converged, refused = (
+                self._newton_iterations(residual_fn, jac_fn, x, tol_eff))
         except np.linalg.LinAlgError as exc:
             if not self._nr_restart:
                 raise
@@ -495,14 +524,17 @@ class _PythonIntegratorBase:
                     second = self._newton_iterations(residual_fn, jac_fn, x_start, tol_eff)
             except Exception:  # noqa: BLE001 — see the comment above
                 second = None
+            if second is not None and second[4] is not None:
+                second = None       # the model refused an iterate of the second attempt
             if second is not None:
                 first = (
                     f"Δλ = {dlambda_of(x):.3e} < 0" if converged
                     else "a singular Jacobian" if singular is not None
+                    else f"an iterate the model refused ({refused})" if refused is not None
                     else f"no convergence, ||R||_2 = {residual_history[-1]:.3e}"
                     if residual_history else "no convergence"
                 )
-                x, history_2, n_2, converged = second
+                x, history_2, n_2, converged, refused = second
                 residual_history = residual_history + history_2
                 n_iterations += n_2
                 n_restarts = 1
@@ -515,6 +547,10 @@ class _PythonIntegratorBase:
             if first is not None else ""
         )
 
+        if refused is not None and self._raise_on_nonconverged:
+            # The model's own account of the failure, as it raised it.
+            raise refused
+
         if not converged and self._raise_on_nonconverged:
             raise RuntimeError(
                 f"_numerical_newton: NR did not converge in {self._max_iter} "
@@ -523,8 +559,15 @@ class _PythonIntegratorBase:
                 f"tol = {tol_eff:.3e}){restart_note}"
             )
 
-        state_new = build_state_from_x(model, x, inc, layout)
-        sigma, dlambda_val, _ = layout.unpack(np.asarray(x))
+        try:
+            state_new = build_state_from_x(model, x, inc, layout)
+            sigma, dlambda_val, _ = layout.unpack(np.asarray(x))
+        except StepFailure:
+            # Reached only on a step that is being reported as not converged:
+            # the model refuses the very iterate the attempt ended on.  The
+            # trial point is the one state every step has.
+            state_new = dict(inc.trial.as_dict())
+            dlambda_val = 0.0
 
         # Reported as non-convergence rather than returned as a solution: a
         # root with Δλ < 0 is not one (see ``solved`` above).  Starting from
@@ -618,7 +661,14 @@ class _PythonIntegratorBase:
         was built with ``raise_on_nonconverged=False``, in which case the flag
         is returned as-is.
         """
-        rm = self._try_user_return_mapping(inc)
+        try:
+            rm = self._try_user_return_mapping(inc)
+        except StepFailure:
+            # The model's own solver gave up; there is no second attempt to
+            # make for it.
+            if self._raise_on_nonconverged:
+                raise
+            return self._refused(inc)
         if rm is not None:
             name = f"{type(self._model).__name__}.user_defined_return_mapping"
             if not rm.converged:
@@ -659,9 +709,40 @@ class _PythonIntegratorBase:
     def stress_update(
         self, strain_inc: StressVec, stress_n: StressVec, state_n: StateDict
     ) -> StressUpdateResult:
-        """Perform a complete constitutive stress update for one load increment."""
-        model = self._model
+        """Perform a complete constitutive stress update for one load increment.
+
+        A :class:`~returnmap.core.StepFailure` raised by a hook that received
+        the increment makes the step a non-converged one: it propagates, or,
+        with ``raise_on_nonconverged=False``, the result carries the trial
+        state and the elastic tangent.
+        """
         inc = self.increment(strain_inc, stress_n, state_n)
+        try:
+            return self._stress_update(inc)
+        except StepFailure:
+            if self._raise_on_nonconverged:
+                raise
+            return StressUpdateResult(
+                return_mapping=self._refused(inc),
+                ddsdde=self._elastic_tangent(inc),
+                is_plastic=True,
+                increment=inc,
+            )
+
+    def _refused(self, inc: Increment) -> ReturnMappingResult:
+        """What a step the model refused is reported with: the trial point."""
+        return ReturnMappingResult(
+            stress=inc.trial["stress"],
+            state=dict(inc.trial.as_dict()),
+            dlambda=anp.array(0.0),
+            n_iterations=0,
+            residual_history=[],
+            converged=False,
+        )
+
+    def _stress_update(self, inc: Increment) -> StressUpdateResult:
+        """The stress update of ``inc``; a ``StepFailure`` propagates."""
+        model = self._model
 
         is_elastic = model.elastic_check(inc)
         if not isinstance(is_elastic, bool):

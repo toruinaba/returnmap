@@ -16,6 +16,7 @@
 | `elastic_check(inc)`、`elastic_update_state(inc)` | 任意 | 弾塑性の判定、弾性ステップでの状態の更新 | 7 |
 | `elastic_predictor(state_n, *, strain_inc)`、`elastic_tangent(inc)` | 任意 | 弾性予測子と、その接線 | 8 |
 | `user_defined_return_mapping(inc)`、`user_defined_tangent(new, dlambda, inc)` | 任意 | 手書きの解法と接線 | 9 |
+| `StepFailure` | 例外 | そのステップを完了できないことの通知 | 10 |
 
 フックは位置引数で呼ばれる。引数リストが規定と異なるモデルは、クラス定義時に `TypeError` になる。
 
@@ -267,6 +268,32 @@
 | 閉形式の解 | `n_iterations=1`、`residual_history=[f_trial, 0.0]`、`converged=True` |
 | 結果の検査 | Δλ < 0 と非有限の値は、`converged=True` と報告されていても非収束として扱われる |
 | 予測子を定義したモデル | `inc.trial` は、予測子が与えた全フィールドを持つ |
+
+## 10. 完了できないステップの通知
+
+フックが答えを持たない点に達した場合 (フック自身の内側の反復が収束しない、式の定義域を外れた)、フックは `StepFailure` を送出する。integrator は、そのステップを非収束として扱う。
+
+次は `YUKinematic` の停留曲面の更新である。$\mu$ を内側の Newton 反復で求め、10 回で収束しない場合に送出する。
+
+```{literalinclude} ../../src/returnmap/models/yu_kinematic/model.py
+:language: python
+:start-at: "mu = 0.0"
+:end-at: '"stagnation surface) did not converge in 10 iterations")'
+:dedent: 8
+```
+
+| 項目 | 規定 |
+|---|---|
+| 型 | `returnmap.core.StepFailure`。`RuntimeError` の派生クラスである。原因を区別する場合は、これを継承したクラスを定義する |
+| 送出できるフック | `Increment` を受け取るフック (`update_state`、`state_residual`、`elastic_check`、`elastic_update_state`、`user_defined_return_mapping`、`user_defined_tangent`) と、残差の中で評価される `yield_function`、`flow` |
+| 送出できないフック | `elastic_predictor`。試行状態が無いので、ステップとして報告できない。例外はそのまま送出される |
+| integrator の既定の動作 | 例外をそのまま送出する |
+| `raise_on_nonconverged=False` | `converged=False` の結果を返す。値は、モデルが受け付けた最後の反復値である。受け付けた反復値が無い場合は、試行状態と Δλ = 0 である。接線は弾性接線である |
+| 自動微分の解法 | 反復値を拒まれた試行は、失敗した試行として扱う。解き直し (`nr_restart`) の対象になる |
+| 手書きの解法 | `user_defined_return_mapping` が送出した場合は、解き直さない |
+| ほかの例外 | `ValueError`、`TypeError` などは、モデルまたは呼び出しの誤りとして、`raise_on_nonconverged` に依らず送出される |
+
+各層の受け取り方は [非収束の扱い](nonconvergence.md) にある。
 
 ## 関連ページ
 

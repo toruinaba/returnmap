@@ -247,6 +247,12 @@ class MaterialModel(ABC):
     :class:`~returnmap.core.Increment` (``inc.state_n``,
     ``inc.strain_inc``, ``inc.trial``).
 
+    A hook that reaches a point it has no answer for (an inner iteration of
+    its own that does not converge, an argument outside the domain of a
+    formula) raises :class:`~returnmap.core.StepFailure`.  The integrator
+    takes the step for one that did not converge; any other exception is a
+    mistake and propagates.
+
     Required methods depend on which states are explicit vs implicit:
 
     - ``update_state(new, dlambda, inc)`` — required when any non-stress state

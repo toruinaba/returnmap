@@ -134,7 +134,7 @@ $$
 
 ## 制約
 
-- **$\mu$ の反復**: 粗い増分で $\mu$ の内側の反復が収束しないことがあり、そのときモデルは `ValueError` を出す (非収束として扱われない)。
+- **$\mu$ の反復**: 粗い増分では、NR の途中の値で $\mu$ の内側の反復 (10 回まで) が収束しないことがある。そのときモデルは `StepFailure` を送出し、そのステップは非収束として扱われる。自動微分の解法は、解き直しでこの増分の多くを解く。手書きの解法 (3D、平面応力の既定の経路) は解き直さない。UMAT は、同じ条件で非収束を返す。
 - **$C$ の切り替えの幅は応力の単位に依る**: 遷移の幅 (±0.01) は MPa を前提にした値である。停留の判定の幅は、単位に依らない。
 - **$b = 0$**: $\boldsymbol\beta$ が動かないので、$g$ も $\ell$ も 0 で、停留の判定に使う量が無い。ゲートの値は丸め誤差で決まる (3D の単軸応力、軸ひずみ 0 → 0.05 を 50 ステップで、$R$ は最初の 3 つの塑性ステップで 12.444 MPa まで増え、その後は増えない)。$b$ を 0 に近づけたときの値 ($b$ = 1、1e-3、1e-6、1e-9 で 179.146、179.154、179.154、179.154 MPa) とは連続しない。
 - **パラメータどうしの関係**: $B > Y$ (限界曲面が降伏曲面の外側にある)、$C_1 > C_2$、$E > E_a$ を想定している。`param_meta` の範囲はパラメータごとに与えてあり、この関係を除いていない。
@@ -148,17 +148,18 @@ $$
 
 ### 範囲の検査
 
-パラメータを 1 つずつ `param_meta` の範囲の端に置いた検査と、乱数の載荷履歴での検査 (`returnmap check --family returnmap.models.yu_kinematic --require-built --range`) の結果は、次のとおりである。表に無い組は合格する。不合格の組は直しておらず、Issue に記録してある。停留の判定を、進む長さに対する比にした後の結果で、UMAT をビルドした環境 (Docker のイメージ `returnmap-fortran`: Linux aarch64、Python 3.12) で取った。乱数の載荷履歴には、手書きの経路が $\mu$ の反復の例外を送出する増分があり、どの増分で送出されるかは丸め誤差で変わる。例外が送出された環境では、コマンドが途中で止まる ([#129](https://github.com/toruinaba/returnmap/issues/129))。
+パラメータを 1 つずつ `param_meta` の範囲の端に置いた検査と、乱数の載荷履歴での検査 (`returnmap check --family returnmap.models.yu_kinematic --require-built --range`) の結果は、次のとおりである。表に無い組は合格する。不合格の組は直しておらず、Issue に記録してある。停留の判定を、進む長さに対する比にした後の結果で、UMAT をビルドした環境 (Docker のイメージ `returnmap-fortran`: Linux aarch64、Python 3.12) で取った。手書きの経路の収束が丸め誤差で決まる組は、環境によって結果が異なる (表の `B=5000`)。
 
 | 組 | クラス | 結果 | Issue |
 |---|---|---|---|
 | `Y=5000`、`B=1` | 3D、平面応力、1D | 不合格。$B > Y$ を外れる | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `C_2=100000` | 3D、平面応力、1D | 不合格。$C_1 > C_2$ を外れる | [#160](https://github.com/toruinaba/returnmap/issues/160) |
-| `E=1000` | 3D、平面応力、1D | 不合格。$E > E_a$ を外れ、降伏ひずみが 36 % になる。1D は $\mu$ の反復の例外を送出する | [#160](https://github.com/toruinaba/returnmap/issues/160)、[#129](https://github.com/toruinaba/returnmap/issues/129) |
+| `E=1000` | 3D、平面応力、1D | 不合格。$E > E_a$ を外れ、降伏ひずみが 36 % になる。3D と平面応力は収束せず、1D は 2 % の反転繰返しが降伏に達しない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `C_1=100000` | 3D、平面応力 | 不合格。手書きの経路が、最初の塑性ステップで収束しない (NR が $\Delta\lambda < 0$ の根に収束し、Python の積分器と UMAT がそれを非収束とする)。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `nu=0.49`、`Y=1` | 3D | 不合格。手書きの経路が、多軸または 2 % の反転繰返しの途中で収束しない。自動微分の経路は収束する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `C_1=0` | 平面応力 | 不合格 (`UMAT` の行)。$\boldsymbol\theta$ が 0 のまま動かない。`theta_max` は、Python では滑らかにした max の丸めで 4e-12 程度まで増え、UMAT では増えないので、相対の差が 8.7e-3 になる。応力と接線は一致する (3.8e-16、2.0e-15) | [#160](https://github.com/toruinaba/returnmap/issues/160) |
-| `h=0` | 3D、平面応力、1D | 不合格。$\mu$ の反復の例外を送出する | [#129](https://github.com/toruinaba/returnmap/issues/129) |
+| `h=0` | 3D、平面応力、1D | 不合格。標準の載荷履歴の最初の数ステップで収束しない ($\mu$ の内側の反復が収束せず、モデルが `StepFailure` を送出する。手書きの経路も自動微分の経路も同じである)。`h=0.01` では合格する | [#160](https://github.com/toruinaba/returnmap/issues/160) |
+| `B=5000` | 平面応力 | 環境によって不合格 (macOS で不合格、表の Linux の環境では合格)。2 % の反転繰返しの 1 ステップで、手書きの NR の残差が 1.09e-10 で下げ止まり、判定値 (絶対値の $10^{-10}$) に届かずに 50 回で打ち切る (応力は 4129 MPa)。自動微分の経路は 7 回で収束し、応力は一致する | — |
 | `Rsat=0` | 3D | 不合格。手書きの経路と自動微分の経路の状態量の差が 1.1e-6 になる (許容値は 1e-6)。原因は調べていない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `Rsat=5000` | 1D | 不合格。標準の単軸の履歴の 20 ステップ目で収束しない。原因は調べていない | [#160](https://github.com/toruinaba/returnmap/issues/160) |
 | `k=0` | 1D | 不合格。接線と中心差分の差が 3.4e-4 になる (許容値は 1e-5)。接線は正しく、差分を取る応力が NR の許容値までしか解かれていないためである (許容値を 1e-13 にすると、差は 1.8e-6 になる) | [#157](https://github.com/toruinaba/returnmap/issues/157) |

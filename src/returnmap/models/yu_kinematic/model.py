@@ -5,6 +5,7 @@ from returnmap.utils.smooth import smooth_abs, smooth_sqrt, smooth_max, smooth_h
 from returnmap.core.material import (
     MaterialModel, ParamMeta, hand_block, hand_tangent, verified_against_fortran,
 )
+from returnmap.core.errors import StepFailure
 from returnmap.core.result import ReturnMappingResult
 from returnmap.core.state import Explicit, Implicit, NTENS, SCALAR
 from returnmap.core.dimension import (
@@ -151,7 +152,11 @@ class YUKinematic(MaterialModel):
                 F_mu_prime = 3 * self.h * Fn / H_mu * (r_n - H_mu) - 2 * r_n * (1 + mu) * (r_n + H_mu)
                 mu -= F_mu / F_mu_prime
             else:
-                raise ValueError("Not converged mu")
+                # Not a mistake in the call: the stagnation surface cannot be
+                # updated from this iterate, so the step has no solution here.
+                raise StepFailure(
+                    "YUKinematic: the inner iteration for mu (the update of the "
+                    "stagnation surface) did not converge in 10 iterations")
         delta_q = mu * g_xi / (1 + mu)
         delta_r = 0.5 * (r_n + smooth_sqrt(r_n * r_n + 6 * self.h * Fn / (1 + mu))) - r_n
         k_eff = self.k_eff

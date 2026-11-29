@@ -21,7 +21,11 @@ class PythonIntegrator(_PythonIntegratorBase):
     tol : float, optional
         NR convergence tolerance (default 1e-10).
     raise_on_nonconverged : bool, optional
-        Raise ``RuntimeError`` if NR does not converge (default ``True``).
+        Raise ``RuntimeError`` if the step does not converge (default
+        ``True``); ``False`` reports it as ``converged=False``.  A step the
+        model itself gives up on by raising
+        :class:`~returnmap.core.StepFailure` (a ``RuntimeError``) is one that
+        did not converge, and follows the same switch.
     nr_jacobian : {"exact", "broyden"}, optional
         ``"exact"`` (default) re-evaluates the autodiff Jacobian at every NR
         iteration.  ``"broyden"`` evaluates it once per step and applies

@@ -4,8 +4,9 @@ import numpy as np
 import pytest
 
 from returnmap.core import PLANE_STRESS, UNIAXIAL_1D
-from returnmap.models import J2Isotropic
+from returnmap.models import J2Isotropic, YUKinematic1D
 from returnmap.service import default_registry, run_simulation
+from returnmap.simulation import FieldHistory
 
 J2 = dict(E=206e3, nu=0.3, sigma_y0=250.0, H=1000.0)
 AF = dict(E=206e3, nu=0.3, sigma_y0=250.0, C_k=20e3, gamma=100.0)
@@ -96,6 +97,17 @@ class TestNonConvergence:
         assert out.stress.shape == (0, 1)
         assert out.fields["ep"].shape == (0,)
 
+    def test_a_step_the_model_refuses_is_a_value(self):
+        """The inner iteration of YUKinematic does not converge on coarse
+        steps; that is a step that failed, not a mistake in the request."""
+        yu = YUKinematic1D.at_defaults()
+        axial = np.ravel(
+            FieldHistory.cyclic_strain([0.02, -0.02, 0.02], n_per_segment=4).data)
+        with np.errstate(all="ignore"):
+            out = run_simulation(yu, yu.params, axial)
+        assert not out.converged
+        assert out.failed_step == 8
+        assert out.n_steps == 8
 
     # 1D closed form: Δλ = f_trial / (E + H).
     @pytest.mark.parametrize("H", [-300_000.0, -206e3],

@@ -18,16 +18,18 @@ import pytest
 
 from returnmap.core import (
     MaterialModel, Implicit, Explicit, NTENS, PLANE_STRAIN, PLANE_STRESS, SOLID_3D,
+    StepFailure,
 )
 from returnmap.models import (
-    AFKinematic, AFKinematic3D, AFKinematicPS, J2Isotropic3D,
+    AFKinematic, AFKinematic3D, AFKinematicPS, J2Isotropic, J2Isotropic3D,
     J2IsotropicDamageUnilateral1D, J2IsotropicDamageUnilateral3D,
     J2IsotropicDamageUnilateralPS, OWKinematic1D, OWKinematic3D,
     YUKinematic1D, YUKinematic3D,
 )
 from returnmap.simulation import (
     StrainDriver, PythonIntegrator, PythonNumericalIntegrator,
-    PythonAnalyticalIntegrator, FieldHistory, FieldType,
+    PythonAnalyticalIntegrator, FieldHistory, FieldType, SubSteppingIntegrator,
+    compare_models,
 )
 from returnmap.verification import check_tangent, estimate_yield_strain, make_increment
 from tests.fixtures.implicit_models import (
@@ -1955,3 +1957,234 @@ class TestTangentOfAStepThatDidNotConverge:
         result = integrator.stress_update(self.STRAIN_INC, np.zeros(6), model.initial_state())
         assert result.converged
         assert not np.array_equal(result.ddsdde, model.elastic_stiffness(model.initial_state()))
+
+
+# ===========================================================================
+# TestStepFailure — a model that cannot complete a step says so, and the step
+# is a non-converged one
+# ===========================================================================
+
+class _RefusesLargeSteps(J2Isotropic):
+    """Linear-hardening J2 whose ``update_state`` has no answer above a Δλ."""
+
+    LIMIT = 1.0e-3
+
+    def update_state(self, new, dlambda, inc):
+        if dlambda > self.LIMIT:
+            raise StepFailure(f"no update for dlambda above {self.LIMIT}")
+        return super().update_state(new, dlambda, inc)
+
+
+class _RefusesTheTrialPoint(J2Isotropic):
+    """Refuses Δλ = 0: the first thing either attempt evaluates."""
+
+    def update_state(self, new, dlambda, inc):
+        if dlambda == 0.0:
+            raise StepFailure("no update at dlambda = 0")
+        return super().update_state(new, dlambda, inc)
+
+
+class _RefusesOneEvaluation(J2Isotropic):
+    """Refuses the ``refuse_at``-th call of ``update_state`` and no other.
+
+    The second call is the first iterate after the trial point, so the first
+    attempt ends refused and the second runs undisturbed.  Hardening in
+    ``H sqrt(ep)`` keeps Newton from landing on the root in one update.
+    """
+
+    def __init__(self, *, refuse_at=2, **params):
+        super().__init__(**params)
+        self.refuse_at = refuse_at
+        self.calls = 0
+
+    def yield_function(self, state):
+        hardening = self.H * anp.sqrt(state["ep"] + 1.0e-8)
+        return self.vonmises(state["stress"]) - (self.sigma_y0 + hardening)
+
+    def update_state(self, new, dlambda, inc):
+        self.calls += 1
+        if self.calls == self.refuse_at:
+            raise StepFailure("this one evaluation is refused")
+        return [self.ep(inc.state_n["ep"] + dlambda)]
+
+
+class _HandSolverGivesUp(J2Isotropic3D):
+    """A hand-written return mapping that gives up above a trial stress."""
+
+    def user_defined_return_mapping(self, inc):
+        if self.vonmises(inc.trial["stress"]) > 2.0 * self.sigma_y0:
+            raise StepFailure("the closed form is not trusted this far out")
+        return super().user_defined_return_mapping(inc)
+
+
+class _BranchCannotBeDecided(J2Isotropic3D):
+    def elastic_check(self, inc):
+        raise StepFailure("the branch cannot be decided")
+
+
+class _NotAStepFailure(J2Isotropic):
+    def update_state(self, new, dlambda, inc):
+        raise ValueError("a mistake in the model")
+
+
+class TestStepFailure:
+    """``StepFailure`` from a hook is non-convergence, told the way
+    ``raise_on_nonconverged`` says; any other exception is a mistake and
+    propagates."""
+
+    J2 = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=1_000.0)
+    AS_VALUE = dict(raise_on_nonconverged=False)
+
+    @staticmethod
+    def _step(integrator, axial_strain):
+        ntens = integrator.ntens
+        deps = np.zeros(ntens)
+        deps[0] = axial_strain
+        return integrator.stress_update(deps, np.zeros(ntens), integrator.initial_state())
+
+    def test_it_is_a_runtime_error(self):
+        """What the layers above already catch for "cannot be integrated here"."""
+        assert issubclass(StepFailure, RuntimeError)
+
+    # -- out of the residual of the autodiff Newton-Raphson -------------------
+
+    def test_a_small_step_is_untouched(self):
+        refusing = _RefusesLargeSteps(**self.J2)
+        plain = J2Isotropic(**self.J2)
+        a = self._step(PythonNumericalIntegrator(refusing), 2e-3)
+        b = self._step(PythonNumericalIntegrator(plain), 2e-3)
+        assert a.converged and a.is_plastic and float(a.dlambda) < refusing.LIMIT
+        np.testing.assert_array_equal(np.asarray(a.stress), np.asarray(b.stress))
+
+    def test_raised_by_default_as_the_model_raised_it(self):
+        model = _RefusesLargeSteps(**self.J2)
+        with pytest.raises(StepFailure, match="no update for dlambda above"):
+            self._step(PythonNumericalIntegrator(model), 5e-3)
+
+    def test_a_value_when_asked(self):
+        """The iterate reported is the last one the model accepted."""
+        model = _RefusesLargeSteps(**self.J2)
+        integrator = PythonNumericalIntegrator(model, **self.AS_VALUE)
+        r = self._step(integrator, 5e-3)
+        assert r.converged is False and r.is_plastic is True
+        assert float(r.dlambda) == 0.0                 # the trial point: the only iterate accepted
+        np.testing.assert_allclose(np.asarray(r.stress), np.asarray(r.increment.trial["stress"]))
+        assert float(r.state["ep"]) == 0.0
+        np.testing.assert_array_equal(
+            np.asarray(r.ddsdde), np.asarray(model.elastic_stiffness(model.initial_state())))
+
+    def test_refusing_the_trial_point_reports_the_trial_state(self):
+        model = _RefusesTheTrialPoint(**self.J2)
+        with pytest.raises(StepFailure, match="no update at dlambda = 0"):
+            self._step(PythonNumericalIntegrator(model), 5e-3)
+        r = self._step(PythonNumericalIntegrator(model, **self.AS_VALUE), 5e-3)
+        assert r.converged is False
+        assert r.n_iterations == 0 and r.residual_history == []
+        assert float(r.dlambda) == 0.0
+        np.testing.assert_array_equal(
+            np.asarray(r.stress), np.asarray(r.increment.trial["stress"]))
+
+    def test_any_other_exception_propagates(self):
+        model = _NotAStepFailure(**self.J2)
+        with pytest.raises(ValueError, match="a mistake in the model"):
+            self._step(PythonNumericalIntegrator(model, **self.AS_VALUE), 5e-3)
+
+    # -- the second attempt ---------------------------------------------------
+
+    SLOW = dict(E=210_000.0, nu=0.3, sigma_y0=250.0, H=2_000.0)
+
+    def test_a_refused_first_attempt_is_followed_by_a_second(self):
+        r = self._step(PythonNumericalIntegrator(_RefusesOneEvaluation(**self.SLOW)), 5e-3)
+        assert r.converged is True and r.n_restarts == 1
+        same = self._step(
+            PythonNumericalIntegrator(_RefusesOneEvaluation(refuse_at=0, **self.SLOW)), 5e-3)
+        np.testing.assert_allclose(np.asarray(r.stress), np.asarray(same.stress), rtol=1e-9)
+
+    def test_without_a_second_attempt_the_refusal_stands(self):
+        model = _RefusesOneEvaluation(**self.SLOW)
+        with pytest.raises(StepFailure, match="this one evaluation is refused"):
+            self._step(PythonNumericalIntegrator(model, nr_restart=False), 5e-3)
+
+    def test_the_error_names_the_refusal_when_the_second_attempt_fails_too(self):
+        model = _RefusesOneEvaluation(**self.SLOW)
+        with pytest.raises(RuntimeError, match="ended on an iterate the model refused") as err:
+            self._step(PythonNumericalIntegrator(model, max_iter=2), 5e-3)
+        assert not isinstance(err.value, StepFailure)      # the second attempt's own failure
+        assert "this one evaluation is refused" in str(err.value)
+
+    def test_yoshida_uemori_inner_iteration(self):
+        """Coarse steps on which Newton from Δλ = 0 passes through iterates
+        where the inner iteration for mu does not converge: the restart
+        solves them, and without it the model's refusal is what is raised."""
+        yu = YUKinematic1D.at_defaults()
+        load = FieldHistory.cyclic_strain([0.05, -0.05, 0.05], n_per_segment=2)
+        result = StrainDriver(PythonNumericalIntegrator(yu)).run(load)
+        assert result.converged
+        first_attempt_only = PythonNumericalIntegrator(yu, nr_restart=False)
+        refused = 0
+        for r in result.step_results:
+            if r.n_restarts:
+                inc = r.increment
+                try:
+                    first_attempt_only.stress_update(
+                        inc.strain_inc, inc.state_n["stress"], inc.state_n.as_dict())
+                except StepFailure as exc:
+                    assert "inner iteration for mu" in str(exc)
+                    refused += 1
+                except RuntimeError:
+                    pass        # ended on a root with Δλ < 0 instead
+        assert refused >= 1
+
+    # -- out of the other hooks -----------------------------------------------
+
+    def test_a_hand_written_solver_that_gives_up(self):
+        model = _HandSolverGivesUp(**self.J2)
+        within = self._step(PythonIntegrator(model), 2e-3)                # within its range
+        assert within.converged and within.is_plastic
+        with pytest.raises(StepFailure, match="not trusted this far out"):
+            self._step(PythonIntegrator(model), 5e-3)
+        r = self._step(PythonIntegrator(model, **self.AS_VALUE), 5e-3)
+        assert r.converged is False and r.n_restarts == 0
+        np.testing.assert_array_equal(
+            np.asarray(r.stress), np.asarray(r.increment.trial["stress"]))
+        # The autodiff path does not ask the hand-written solver.
+        assert self._step(PythonNumericalIntegrator(model), 5e-3).converged
+
+    def test_return_mapping_honours_the_switch_too(self):
+        model = _HandSolverGivesUp(**self.J2)
+        inc = make_increment(
+            model, model.initial_state(),
+            stress_trial=anp.array([800.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        with pytest.raises(StepFailure):
+            PythonIntegrator(model).return_mapping(inc)
+        rm = PythonIntegrator(model, **self.AS_VALUE).return_mapping(inc)
+        assert rm.converged is False and rm.n_iterations == 0
+
+    def test_a_hook_outside_the_return_mapping(self):
+        model = _BranchCannotBeDecided(**self.J2)
+        with pytest.raises(StepFailure, match="branch cannot be decided"):
+            self._step(PythonIntegrator(model), 1e-6)
+        r = self._step(PythonIntegrator(model, **self.AS_VALUE), 1e-6)
+        assert r.converged is False
+
+    # -- the layers above -----------------------------------------------------
+
+    def test_the_driver_stops_at_the_step(self):
+        model = _RefusesLargeSteps(**self.J2)
+        load = FieldHistory.cyclic_strain([0.012], n_per_segment=4, ntens=6)   # 0.3 % a step
+        result = StrainDriver(PythonNumericalIntegrator(model, **self.AS_VALUE)).run(load)
+        assert result.converged is False and result.failed_step == 1
+        assert len(result.stress) == 1
+
+    def test_substepping_divides_the_increment(self):
+        model = _RefusesLargeSteps(**self.J2)
+        split = SubSteppingIntegrator(PythonNumericalIntegrator(model))
+        r = self._step(split, 5e-3)
+        assert r.converged and r.n_substeps > 1
+
+    def test_compare_models_reports_a_row(self):
+        model = _RefusesLargeSteps(**self.J2)
+        load = FieldHistory.cyclic_strain([0.012], n_per_segment=4, ntens=6)
+        runs = compare_models({"refusing": model, "plain": J2Isotropic(**self.J2)}, load).runs
+        assert runs["refusing"].converged is False and runs["refusing"].failed_step == 1
+        assert runs["plain"].converged is True
