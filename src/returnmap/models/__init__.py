@@ -5,11 +5,14 @@ itself, its formulation, its Fortran UMAT if it has one, and its tests.  The
 names are imported from here — ``from returnmap.models import J2Isotropic3D``.
 
 A part that does not belong to one family — a law several models can be
-coupled to — is a mix-in next to the families
-(:class:`~returnmap.models.LemaitreDamage`).
+coupled to — is a mix-in next to the families: the damage laws
+(:class:`~returnmap.models.CriticalDamage`,
+:class:`~returnmap.models.LemaitreDamage`) and the way the damage acts on the
+stress (:class:`~returnmap.models.EffectiveStress`).
 """
 
-from returnmap.models.damage_law import LemaitreDamage
+from returnmap.models.damage_law import CriticalDamage, LemaitreDamage
+from returnmap.models.effective_stress import EffectiveStress
 from returnmap.models.j2_isotropic import (
     J2Isotropic,
     J2Isotropic3D,
@@ -98,6 +101,8 @@ __all__ = [
     "YUKinematic3D",
     "YUKinematicPS",
     "YUKinematic1D",
-    # a law several models can be coupled to
+    # parts several models can be coupled to
+    "CriticalDamage",
     "LemaitreDamage",
+    "EffectiveStress",
 ]

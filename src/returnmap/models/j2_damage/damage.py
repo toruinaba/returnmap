@@ -35,9 +35,11 @@ Damage (Lemaitre, gated by the threshold p_D, held at the critical damage D_c)::
     D_{n+1} = min(D_n + (Y/S)^s · Δp_D, D_c),   Δp_D = ⟨ep_{n+1} − p_D⟩ − ⟨ep_n − p_D⟩
 
 The law, the threshold and the cut-off are
-:class:`~returnmap.models.LemaitreDamage` — the part of the model that does
+:class:`~returnmap.models.LemaitreDamage`; Y and the map between σ and σ̃ are
+:class:`~returnmap.models.EffectiveStress` — the parts of the model that do
 not depend on its plasticity, shared with any other model that couples
-damage.  What is written here is Y and the map between σ and σ̃.
+damage.  What is written here is the plasticity in σ̃ and the two rows of the
+residual.
 
 The D residual row is multiplied by E so that it carries stress units like
 the other rows (the NR tolerance is stress-scaled).
@@ -85,11 +87,12 @@ from returnmap.core.state import (
 )
 from returnmap.core.dimension import SOLID_3D, PLANE_STRESS, UNIAXIAL_1D
 from returnmap.models.damage_law import LemaitreDamage
+from returnmap.models.effective_stress import EffectiveStress
 from returnmap.utils.spectral import negative_part_sq, positive_part_sq
 from returnmap._typing import Scalar as ScalarType, Stiffness, StressVec, StateDict
 
 
-class J2IsotropicDamage(LemaitreDamage, MaterialModel):
+class J2IsotropicDamage(LemaitreDamage, EffectiveStress, MaterialModel):
     """J2 isotropic hardening + weakly coupled Lemaitre damage, any stress state.
 
     Use one of the concrete classes (:class:`J2IsotropicDamage3D`,
@@ -129,42 +132,21 @@ class J2IsotropicDamage(LemaitreDamage, MaterialModel):
     ep = Explicit(shape=SCALAR, doc="equivalent plastic strain")
     D = Implicit(shape=SCALAR, doc="scalar damage (0 = intact)")
 
-    # ------------------------------------------------------------------
-    # Effective-space helpers
-    # ------------------------------------------------------------------
-
-    def undamaged_stiffness(self) -> Stiffness:
-        """Undamaged elastic stiffness C0 — the isotropic stiffness from E, ν."""
-        return self.isotropic_stiffness()
-
-    def effective_stress(self, state: "State | StateDict") -> StressVec:
-        """σ̃ = σ / (1 − D)."""
-        return state["stress"] / (1.0 - state["D"])
-
-    def energy_release_rate(self, stress_eff: StressVec) -> ScalarType:
-        """Y = σ̃ : C0⁻¹ : σ̃ / 2 in the triaxiality-free form."""
-        vm = self.vonmises(stress_eff)
-        sh = self.hydrostatic(stress_eff)
-        return ((2.0 / 3.0) * (1.0 + self.nu) * vm ** 2
-                + 3.0 * (1.0 - 2.0 * self.nu) * sh ** 2) / (2.0 * self.E)
-
-    # ------------------------------------------------------------------
-    # MaterialModel interface
-    # ------------------------------------------------------------------
+    # The map between σ and σ̃ (effective_stress, damaged_stiffness, ...) and
+    # Y (energy_release_rate) are EffectiveStress.
 
     def elastic_stiffness(self, state: "State | StateDict") -> Stiffness:
         """Damaged stiffness (1 − D) C0."""
-        return (1.0 - state["D"]) * self.undamaged_stiffness()
+        return self.damaged_stiffness(state["D"])
 
     def yield_function(self, state: "State | StateDict") -> ScalarType:
         """f = σ̃_vm − (σ_y0 + H ep), evaluated in effective space."""
-        return self.vonmises(self.effective_stress(state)) - (
-            self.sigma_y0 + self.H * state["ep"]
-        )
+        stress_eff = self.effective_stress(state["stress"], state["D"])
+        return self.vonmises(stress_eff) - (self.sigma_y0 + self.H * state["ep"])
 
     def flow(self, state: "State | StateDict"):
         """Effective-space normal ∂f/∂σ̃ (not ∂f/∂σ, which carries 1/(1 − D))."""
-        stress_eff = self.effective_stress(state)
+        stress_eff = self.effective_stress(state["stress"], state["D"])
         n = autograd.grad(self.vonmises)(stress_eff)  # type: ignore[call-arg]
         return self.strain_flow(n)
 
@@ -180,13 +162,14 @@ class J2IsotropicDamage(LemaitreDamage, MaterialModel):
         """Scaled effective-space return for σ and the Lemaitre law, held at D_c, for D."""
         state_n = inc.state_n
         D_n, D_1 = state_n["D"], new["D"]
-        C0 = self.undamaged_stiffness()
+        stress_eff = self.effective_stress(new["stress"], D_1)
         n = self.flow(new).strain_like
 
-        R_stress = ((1.0 - D_n) / (1.0 - D_1)) * new["stress"] - inc.trial["stress"] \
-            + dlambda * (1.0 - D_n) * (C0 @ n)
+        # The return in the effective space, σ̃ − σ̃_trial + Δλ C0 ñ, times (1 − D_n).
+        R_stress = self.nominal_stress(stress_eff, D_n) - inc.trial["stress"] \
+            + dlambda * (self.damaged_stiffness(D_n) @ n)
 
-        Y = self.energy_release_rate(self.effective_stress(new))
+        Y = self.energy_release_rate(stress_eff)
         # Scaled by E into stress units: the NR tolerance is tol·max(1, ‖σ_trial‖∞)
         # (stress units), so an unscaled dimensionless D row would stop with D
         # accurate only to ~tol·‖σ‖ — around 1e-8 at MPa scale.
