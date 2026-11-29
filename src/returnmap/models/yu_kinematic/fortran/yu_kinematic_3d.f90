@@ -1307,7 +1307,10 @@ end subroutine yu_calc_ddsdde
 ! theta_max_out                  [out] : updated theta_max
 ! ddsdde(6,6)                    [out] : consistent algorithmic tangent
 ! n_iter                         [out] : number of outer NR iterations performed
-! converged                      [out] : 1 = converged, 0 = not converged
+! converged                      [out] : 1 = converged, 0 = not converged (the
+!                                        NR ran out of iterations, an inner
+!                                        step failed, or it converged onto a
+!                                        root with dlambda < 0)
 ! =============================================================================
 subroutine yu_kinematic_3d( &
         E, nu, Y, B_bnd, C_1, C_2, Rsat, k, b_kin, h, Ea, xi_param, &
@@ -1544,6 +1547,19 @@ subroutine yu_kinematic_3d( &
 
     ! If we exhausted the loop without converging, n_iter not set yet
     if (converged == 0 .and. n_iter == 0) n_iter = 50
+
+    ! ---- KKT admissibility gate --------------------------------------------
+    ! A small residual only says NR found *a* root of the return-mapping system.
+    ! That system also has roots with dlambda < 0 -- plastic strain running
+    ! backwards, a violation of the loading/unloading conditions -- and the
+    ! residual norm cannot tell them from the admissible branch: an increment
+    ! of some tens of yield strains converges onto one as tightly as onto the
+    ! other.  It is rejected here on the sign and reported as non-convergence,
+    ! so the entry asks ABAQUS for a smaller increment instead of handing back
+    ! a stress that is thousands of MPa off.  This is what the Python side
+    ! does: the integrator treats a hand-written result with dlambda < 0 as
+    ! not converged.
+    if (converged == 1 .and. dlambda < 0.0d0) converged = 0
 
     ! ==========================================================================
     ! theta_max update (after outer NR, matches :181-182)
